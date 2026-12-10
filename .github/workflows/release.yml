@@ -87,10 +87,40 @@ jobs:
           set -euo pipefail
           version="$(tr -d '[:space:]' < VERSION)"
           tag="v$version"
+          archive="torr2strm-v$version.tar.gz"
+          notes="Corrected FileStats-only batching and bounded three-attempt FileStats verification. Developed from the v1.4.16 source baseline. The previously published v1.4.17 release is withdrawn from recommended deployment."
+          test -s "$archive"
+          test -s SHA256SUMS
+          sha256sum -c SHA256SUMS
 
-          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "Release $tag already exists; refusing to replace it." >&2
-            exit 1
-          fi
+          # Release creation can occasionally return HTTP 5xx after the archive
+          # has been built. Retry the exact-tag lookup and create/upload steps.
+          # If a prior attempt created the release but failed while uploading
+          # assets, verify that the tag resolves to this commit and finish upload.
+          for attempt in 1 2 3 4 5; do
+            release_json="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" 2>/dev/null || true)"
+            if [[ -n "$release_json" ]]; then
+              tag_commit="$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq '.sha' 2>/dev/null || true)"
+              if [[ "$tag_commit" != "$GITHUB_SHA" ]]; then
+                echo "Release $tag exists but does not point to this workflow commit ($GITHUB_SHA); refusing to overwrite it." >&2
+                exit 1
+              fi
+              echo "Release $tag already exists for this commit; ensuring assets are uploaded."
+              if gh release upload "$tag" "$archive" SHA256SUMS --repo "$GITHUB_REPOSITORY" --clobber; then
+                exit 0
+              fi
+            else
+              if gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "torr2strm v$version" --notes "$notes" "$archive" SHA256SUMS; then
+                exit 0
+              fi
+            fi
 
-          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "torr2strm v$version" --generate-notes "torr2strm-v$version.tar.gz" SHA256SUMS
+            if [[ "$attempt" -lt 5 ]]; then
+              delay=$((attempt * 10))
+              echo "Release API attempt $attempt failed; retrying in ${delay}s."
+              sleep "$delay"
+            fi
+          done
+
+          echo "Unable to publish $tag after five attempts." >&2
+          exit 1
