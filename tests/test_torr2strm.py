@@ -480,6 +480,21 @@ def test_only_missing_file_stats_consume_slots_not_cache_or_action_list_file_sta
             assert {cached_hash, listed_hash, missing_one_hash}.issubset(manifest["torrents"])
             assert missing_two_hash not in manifest["torrents"]
 
+        # The selected hash is now cached and no longer in the missing queue.
+        # A newly arrived lower hash must not move selection back to the front
+        # and starve an older still-pending hash that sorts after the cursor.
+        lower_new_hash = "0" * 40
+        client.torrents[lower_new_hash] = torrent(
+            h=lower_new_hash, title="New lower-hash DB-only film", data={"tmdbId": 99},
+        )
+        client.get_calls.clear()
+        second = SyncCoordinator(config, client, dry_run=False)
+        assert second.run() == 0
+        assert client.get_calls == [missing_two_hash]
+        cache = json.loads(Path(config["sync"]["source_cache_path"]).read_text(encoding="utf-8"))
+        assert missing_two_hash in cache["torrents"]
+        assert lower_new_hash not in cache["torrents"]
+
 
 def test_file_stats_missing_queue_cursor_rotates_across_still_unavailable_hashes():
     with tempfile.TemporaryDirectory() as td:
@@ -569,6 +584,23 @@ def test_transient_torrserver_error_does_not_consume_file_stats_attempt():
         cache = json.loads(Path(config["sync"]["source_cache_path"]).read_text(encoding="utf-8"))
         assert cache["filestats_verification"] == {}
         assert client.get_calls == [h, h]
+
+
+def test_v1_source_cache_without_file_stats_queue_fields_remains_compatible():
+    with tempfile.TemporaryDirectory() as td:
+        path = Path(td) / "source_cache.json"
+        legacy = {
+            "version": torr2strm_module.SOURCE_CACHE_VERSION,
+            "torrserver_url": "http://127.0.0.1:8092",
+            "torrents": {"a" * 40: {"files": [], "files_sha256": "legacy"}},
+            "projection_signature": None,
+        }
+        path.write_text(json.dumps(legacy), encoding="utf-8")
+
+        loaded = torr2strm_module.load_source_cache(path, "http://127.0.0.1:8092")
+        assert loaded["torrents"] == legacy["torrents"]
+        assert loaded["filestats_cursor"] is None
+        assert loaded["filestats_verification"] == {}
 
 
 def test_extract_btih_accepts_magnet():
