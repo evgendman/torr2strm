@@ -2304,6 +2304,23 @@ def test_apprise_does_not_forward_successful_cleanup_and_renders_exception_detai
         assert "ERROR output=jellyfin" not in body
 
 
+def test_terminal_file_stats_notification_includes_final_reason_and_title():
+    capture = NotificationCapture()
+    h = "9" * 40
+    capture.register_title(h, "Unavailable Release (2026)")
+    capture.errors.append(
+        f"FILESTATS_TERMINAL_FAILURE hash={h} title='Unavailable Release (2026)' "
+        "attempts=3/3 reason_code=metadata_unavailable "
+        "reason=FileStats remained absent after metadata load"
+    )
+
+    body = torr2strm_module._render_notification_body(capture.errors, "errors", capture)
+    assert "Unavailable Release (2026)" in body
+    assert "FileStats не удалось получить после трёх проверок" in body
+    assert "FileStats remained absent after metadata load" in body
+    assert h not in body
+
+
 def test_torrserver_title_is_preserved_when_action_get_returns_not_found():
     with tempfile.TemporaryDirectory() as td:
         base = Path(td)
