@@ -3237,6 +3237,16 @@ class SyncCoordinator:
         snapshots: list[TorrentSnapshot] = []
 
         def accept_snapshot(snapshot: TorrentSnapshot, category_value: str | None, stage: str) -> bool:
+            # FileStats is immutable for a given BitTorrent infohash. Persist the
+            # validated inventory even when mutable category data defers outputs;
+            # otherwise the same DB-only torrent would consume a slot every run.
+            self.source_cache_records[snapshot.hash] = source_cache_record(snapshot)
+            recovered_state = self.filestats_verification.pop(snapshot.hash, None)
+            if recovered_state is not None:
+                LOG.info(
+                    "FILESTATS_RECOVERED hash=%s attempts=%s",
+                    snapshot.hash, recovered_state.get("attempt_count", 0),
+                )
             if category_value is None:
                 previous = previous_categories.get(snapshot.hash)
                 if previous is not None:
@@ -3249,15 +3259,6 @@ class SyncCoordinator:
                 LOG.info(
                     "CATEGORY_UNRESOLVED hash=%s title=%r stage=%s disposition=uncategorized",
                     snapshot.hash, snapshot.title, stage,
-                )
-            # FileStats is immutable for a given BitTorrent infohash. Cache the
-            # complete source inventory even when category resolution defers output.
-            self.source_cache_records[snapshot.hash] = source_cache_record(snapshot)
-            recovered_state = self.filestats_verification.pop(snapshot.hash, None)
-            if recovered_state is not None:
-                LOG.info(
-                    "FILESTATS_RECOVERED hash=%s attempts=%s",
-                    snapshot.hash, recovered_state.get("attempt_count", 0),
                 )
             snapshots.append(snapshot)
             if self.notification_capture is not None:
