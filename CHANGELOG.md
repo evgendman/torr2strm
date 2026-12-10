@@ -10,6 +10,15 @@
 - Keep manifest schema v5 and NFO format v3 unchanged. The source-cache v1 format gains optional backward-compatible cursor and verification-state fields; existing v1.4.16 cache files remain usable without rebuilding the FileStats inventory.
 - Develop from the v1.4.16 source tag. The previously published v1.4.17 release is withdrawn from recommended deployment and retained only for traceability.
 
+## 1.4.17
+
+> **Withdrawal notice — 2026-12-10:** This stable release was published, but it is withdrawn from recommended deployment. Do not install it. Its rotating batch limit applies to the entire TorrServer inventory and does not match the approved requirement to limit only torrents missing valid FileStats in both the current `action=list` response and the local cache. The release tag and archive are retained for traceability; v1.4.18 replaces its implementation using the v1.4.16 source baseline.
+
+- Add a configurable per-run inventory batch limit (`[sync].max_torrents_per_run`, default 50; `0` disables the limit).
+- Persist a rotating infohash cursor in the existing source cache so each completed run advances to the next batch.
+- Preserve already-managed Jellyfin/Kodi outputs for still-listed torrents outside the current batch, while continuing to prune genuinely disappeared torrents using the complete `action=list` inventory.
+- Keep the source-cache and output-manifest schemas unchanged; add regression tests for cursor rotation, cross-run progress, skipped-output preservation, and confirmed-disappearance cleanup.
+
 ## 1.4.16
 
 - Avoid redundant TorrServer detail requests by parsing top-level FileStats already returned by `action=list`.
