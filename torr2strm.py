@@ -4080,7 +4080,7 @@ def _parse_notification_event(raw: str, category: str, capture: NotificationCapt
         attempts = _log_field(raw, "attempts") or "3/3"
         reason = _log_value_before(raw, "reason", "__no_such_field__")
         if not reason:
-            match = re.search(r"\\breason=(.*)$", raw)
+            match = re.search(r"\breason=(.*)$", raw)
             reason = match.group(1).strip() if match else ""
         event["heading"] = "FileStats не удалось получить после трёх проверок"
         event["text"] = (
