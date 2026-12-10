@@ -2,6 +2,9 @@
 
 ## 1.4.17
 
+> **Withdrawal notice — 2026-12-10:** This stable release was published, but it is withdrawn from recommended deployment. Do not install it. Its rotating batch limit applies to the entire TorrServer inventory and does not match the agreed requirement to limit only torrents missing valid FileStats in both the current `action=list` response and the local cache. The release tag and archive are retained for traceability; the corrected successor is planned as v1.4.18 from the v1.4.16 source baseline.
+
+
 - Add a configurable per-run inventory batch limit (`[sync].max_torrents_per_run`, default 50; `0` disables the limit).
 - Persist a rotating infohash cursor in the existing source cache so each completed run advances to the next batch instead of repeatedly selecting the same first entries.
 - Preserve already-managed Jellyfin/Kodi outputs for still-listed torrents outside the current batch, while continuing to prune genuinely disappeared torrents using the complete `action=list` inventory.
