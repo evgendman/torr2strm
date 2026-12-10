@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.17
+
+- Add a configurable per-run inventory batch limit (`[sync].max_torrents_per_run`, default 50; `0` disables the limit).
+- Persist a rotating infohash cursor in the existing source cache so each completed run advances to the next batch instead of repeatedly selecting the same first entries.
+- Preserve already-managed Jellyfin/Kodi outputs for still-listed torrents outside the current batch, while continuing to prune genuinely disappeared torrents using the complete `action=list` inventory.
+- Keep the source-cache and output-manifest schemas unchanged; add regression tests for cursor rotation, cross-run progress, skipped-output preservation, and confirmed-disappearance cleanup.
+
 ## 1.4.16
 
 - Avoid redundant TorrServer detail requests by parsing top-level FileStats already returned by `action=list`.
