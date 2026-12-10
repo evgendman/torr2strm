@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.4.18
+
+- Replace the withdrawn v1.4.17 whole-inventory rotating batch with a cap that applies only to torrents whose valid FileStats are absent from both the current `action=list` item and the local source cache.
+- Process all cache hits and all valid FileStats embedded in `action=list` without a count limit. The complete TorrServer inventory remains authoritative for membership and confirmed-disappearance cleanup.
+- Add a fair persistent cursor over only the unresolved missing-FileStats queue. The configurable `[sync].max_torrents_missing_filestats_per_run` defaults to 50; `0` disables the cap.
+- Persist per-infohash FileStats verification state in the existing source cache. The first two completed unsuccessful verification windows enter retry-wait; the third becomes terminal `failed`. Repeated polls within a window count once, and interrupted windows or service-wide network/API errors do not consume attempts.
+- Terminal hashes are not queried automatically and do not consume missing-FileStats slots. Existing managed output is preserved while a terminal hash remains in the full TorrServer inventory; a confirmed source disappearance still cleans it up.
+- Keep manifest schema v5 and NFO format v3 unchanged. The source-cache v1 format gains optional backward-compatible cursor and verification-state fields; existing v1.4.16 cache files remain usable without rebuilding the FileStats inventory.
+- Develop from the v1.4.16 source tag. The previously published v1.4.17 release is withdrawn from recommended deployment and retained only for traceability.
+
 ## 1.4.16
 
 - Avoid redundant TorrServer detail requests by parsing top-level FileStats already returned by `action=list`.
