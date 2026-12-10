@@ -3208,11 +3208,14 @@ class SyncCoordinator:
 
         selected_missing = ordered_missing
         if max_missing and len(ordered_missing) > max_missing:
+            # Start after the last selected hash, even if it succeeded and
+            # has therefore left the missing queue. This also prevents a stream
+            # of newly added lower hashes from repeatedly jumping to the front.
             cursor_index = next(
-                (i for i, (_, h) in enumerate(ordered_missing) if h == self.filestats_cursor),
+                (i for i, (_, h) in enumerate(ordered_missing) if h > (self.filestats_cursor or "")),
                 None,
             )
-            start_index = 0 if cursor_index is None else (cursor_index + 1) % len(ordered_missing)
+            start_index = 0 if cursor_index is None else cursor_index
             rotated = ordered_missing[start_index:] + ordered_missing[:start_index]
             selected_missing = rotated[:max_missing]
 
@@ -3407,7 +3410,9 @@ class SyncCoordinator:
                 if isinstance(exc, TorrServerNotFound):
                     verification_saw_missing = True
                     verification_failure_reason = "TorrServer returned HTTP 404 for a hash present in action=list"
-                elif isinstance(exc, TorrServerError) and stage in {"action_get", "metadata_load", "metadata_wait"}:
+                elif stage in {"action_get", "metadata_load"}:
+                    # An unexpected error before a complete verification window
+                    # is not evidence that this particular torrent is defective.
                     verification_service_error = True
 
                 reason = str(exc).replace("\n", " ").strip()[:500] or type(exc).__name__
@@ -4054,7 +4059,30 @@ def _parse_notification_event(raw: str, category: str, capture: NotificationCapt
         "category": category,
     }
 
-    if raw.startswith("TORRENT_DEFERRED "):
+    if raw.startswith("FILESTATS_RETRY_WAIT "):
+        attempts = _log_field(raw, "attempts") or "неизвестно"
+        reason = _log_value_before(raw, "reason", "retry")
+        event["heading"] = "FileStats временно недоступны — запланирована повторная проверка"
+        event["text"] = (
+            f"Не удалось получить полный список файлов раздачи ({attempts} попыток из 3). "
+            "Проверка будет повторена в следующем запуске; существующие управляемые файлы сохраняются."
+        )
+        if reason:
+            event["details"].append("Причина: " + _safe_display_text(reason, 180))
+    elif raw.startswith("FILESTATS_TERMINAL_FAILURE "):
+        attempts = _log_field(raw, "attempts") or "3/3"
+        reason = _log_value_before(raw, "reason", "__no_such_field__")
+        if not reason:
+            match = re.search(r"\\breason=(.*)$", raw)
+            reason = match.group(1).strip() if match else ""
+        event["heading"] = "FileStats не удалось получить после трёх проверок"
+        event["text"] = (
+            f"Раздача исключена из автоматической очереди получения FileStats после {attempts} неудачных проверок. "
+            "Она больше не расходует лимит и не запрашивается автоматически. Существующие STRM/NFO сохранены."
+        )
+        if reason:
+            event["details"].append("Последняя причина: " + _safe_display_text(reason, 180))
+    elif raw.startswith("TORRENT_DEFERRED "):
         stage = _log_field(raw, "stage")
         reason_code = _log_field(raw, "reason_code")
         reason = _log_value_before(raw, "reason", "retry")
@@ -4341,6 +4369,8 @@ def _render_notification_body(values: list[str], category: str, capture: Notific
         "Раздача не удалена из-за защитного лимита",
         "Медиа пропущено: нет поддерживаемых видеофайлов",
         "Временно не удалось определить качество медиа",
+        "FileStats не удалось получить после трёх проверок",
+        "FileStats временно недоступны — запланирована повторная проверка",
         "Временно не удалось получить данные о раздачах",
         "Обнаружены отсутствующие STRM-файлы",
         "Не удалось определить сезон сериала",
