@@ -1,5 +1,8 @@
 # torr2strm v1.4.18
 
+> **Withdrawal notice — 2026-12-10:** the published stable v1.4.17 release is superseded and must not be installed. Its `[sync].max_torrents_per_run` setting caps the entire TorrServer inventory. The corrected v1.4.18 behavior is developed from the v1.4.16 source tag and caps only torrents missing valid FileStats in both the current `action=list` item and the local cache.
+
+
 TorrServer -> multiple materialized STRM/NFO trees.
 
 Development plan: [ROADMAP.md](ROADMAP.md).
