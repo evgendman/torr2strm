@@ -135,6 +135,7 @@ def cfg(jelly_root, kodi_root, remove=False):
             "tv_unmatched_season": 0,
             "video_extensions": {".mkv", ".mp4"},
             "source_cache_path": str(Path(jelly_root).parent / "source_cache.json"),
+            "max_torrents_per_run": 50,
         },
         "quality": {"timeout_sec": 2, "retries": 0},
         "notifications": {
@@ -404,6 +405,96 @@ def test_source_cache_prunes_only_after_confirmed_inventory_disappearance():
         cache = json.loads(cache_path.read_text(encoding="utf-8"))
         assert cache["torrents"] == {}
 
+
+
+def test_batch_limit_rotates_between_runs_and_persists_cursor():
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        h1, h2, h3 = "1" * 40, "2" * 40, "3" * 40
+        items = [
+            torrent(h=h2, title="Second film", category="movie", data={"tmdbId": 2}),
+            torrent(h=h3, title="Third film", category="movie", data={"tmdbId": 3}),
+            torrent(h=h1, title="First film", category="movie", data={"tmdbId": 1}),
+        ]
+        client = FakeClient(items)
+        config = cfg(base / "jelly", base / "kodi")
+        config["sync"]["max_torrents_per_run"] = 2
+
+        first = SyncCoordinator(config, client, dry_run=False)
+        assert first.run() == 0
+        assert first.batch_selected_count == 2
+        assert first.batch_skipped_hashes == {h3}
+        assert client.get_calls == [h1, h2]
+
+        cache_path = Path(config["sync"]["source_cache_path"])
+        cache = json.loads(cache_path.read_text(encoding="utf-8"))
+        assert cache["batch_cursor"] == h2
+        jelly_manifest = json.loads(
+            ((base / "jelly") / ".torr2strm" / "manifest.json").read_text(encoding="utf-8")
+        )
+        assert set(jelly_manifest["torrents"]) == {h1, h2}
+
+        second = SyncCoordinator(config, client, dry_run=False)
+        assert second.run() == 0
+        assert second.batch_selected_count == 2
+        assert second.batch_skipped_hashes == {h2}
+        assert second.source_stats["source_cache_hits"] == 1
+        assert client.get_calls == [h1, h2, h3]
+
+        cache = json.loads(cache_path.read_text(encoding="utf-8"))
+        assert cache["batch_cursor"] == h1
+        jelly_manifest = json.loads(
+            ((base / "jelly") / ".torr2strm" / "manifest.json").read_text(encoding="utf-8")
+        )
+        assert set(jelly_manifest["torrents"]) == {h1, h2, h3}
+
+
+def test_batch_skips_preserve_existing_outputs_but_confirmed_disappearance_still_cleans_them():
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        h1, h2, h3 = "a" * 40, "b" * 40, "c" * 40
+        items = [
+            torrent(h=h1, title="First film", category="movie", data={"tmdbId": 1}),
+            torrent(h=h2, title="Second film", category="movie", data={"tmdbId": 2}),
+            torrent(h=h3, title="Third film", category="movie", data={"tmdbId": 3}),
+        ]
+        client = FakeClient(items)
+        config = cfg(base / "jelly", base / "kodi")
+        config["sync"]["max_torrents_per_run"] = 0
+        assert run(config, client) == 0
+
+        old_records = {}
+        old_strms = {}
+        for name, root in (("jellyfin", base / "jelly"), ("kodi", base / "kodi")):
+            manifest = json.loads((root / ".torr2strm" / "manifest.json").read_text(encoding="utf-8"))
+            old_records[name] = {h: manifest["torrents"][h] for h in (h2, h3)}
+            old_strms[name] = {
+                h: [root / rel for rel in manifest["torrents"][h]["files"]]
+                for h in (h2, h3)
+            }
+
+        config["sync"]["max_torrents_per_run"] = 1
+        client.torrents[h1]["Title"] = "First film — renamed"
+        partial = SyncCoordinator(config, client, dry_run=False)
+        assert partial.run() == 0
+        assert partial.batch_skipped_hashes == {h2, h3}
+
+        for name, root in (("jellyfin", base / "jelly"), ("kodi", base / "kodi")):
+            manifest = json.loads((root / ".torr2strm" / "manifest.json").read_text(encoding="utf-8"))
+            for h in (h2, h3):
+                assert manifest["torrents"][h] == old_records[name][h]
+                assert all(path.is_file() for path in old_strms[name][h])
+
+        # A hash absent from the complete action=list inventory is not batch-skipped:
+        # its previously managed outputs must still be removed on this run.
+        client.torrents.pop(h3)
+        cleanup = SyncCoordinator(config, client, dry_run=False)
+        assert cleanup.run() == 0
+        for root in (base / "jelly", base / "kodi"):
+            manifest = json.loads((root / ".torr2strm" / "manifest.json").read_text(encoding="utf-8"))
+            assert h3 not in manifest["torrents"]
+        for paths in old_strms.values():
+            assert all(not path.is_file() for path in paths[h3])
 
 def test_extract_btih_accepts_magnet():
     h = "064de6b3010e8a7f8df1098b8bab407af0405f86"
