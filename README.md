@@ -1,12 +1,15 @@
 # torr2strm v1.4.17
 
+> **Withdrawal notice — 2026-12-10:** the published stable v1.4.17 release is superseded and must not be installed. Its `[sync].max_torrents_per_run` setting limits the entire TorrServer inventory, which can delay new torrents behind already processed ones. The corrected behavior is defined in [Phase 21](ROADMAP.md#phase-21--limit-only-torrents-that-still-need-filestats-acquisition-decision-fixed-2026-12-10); the next implementation is planned as v1.4.18 from the v1.4.16 source baseline.
+
+
 TorrServer -> multiple materialized STRM/NFO trees.
 
 Development plan: [ROADMAP.md](ROADMAP.md).
 
 **Release status:** v1.4.16 was published on GitHub on 2026-10-30. Development candidate v1.4.17 adds a configurable 50-torrent per-run batch limit with a persistent rotating cursor; it is not yet a production deployment. See [CHANGELOG.md](CHANGELOG.md) for the implementation notes.
 
-TorrServer is the sole source of truth. The service reads its category, metadata and FileStats, then materializes independent Jellyfin and Kodi/Elementum output trees. A persistent cache stores only immutable FileStats inventory; mutable title/category/custom metadata continue to come from the current TorrServer list. For large inventories, `[sync].max_torrents_per_run` limits detailed processing to a rotating batch (default 50; 0 disables the limit); skipped still-listed torrents retain existing outputs until a later batch processes them. The entire TorrServer inventory is still checked each run. No external metadata provider is queried.
+TorrServer is the sole source of truth. The service reads its category, metadata and FileStats, then materializes independent Jellyfin and Kodi/Elementum output trees. A persistent cache stores only immutable FileStats inventory; mutable title/category/custom metadata continue to come from the current TorrServer list. The approved replacement design limits only torrents whose valid FileStats are absent from both the current `action=list` item and the local source cache; cache hits and list-embedded FileStats are processed without a count limit. This corrected behavior is not implemented in the withdrawn v1.4.17 release. The entire TorrServer inventory is still checked each run. No external metadata provider is queried.
 
 ## Output model
 
