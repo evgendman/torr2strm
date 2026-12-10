@@ -7,7 +7,7 @@ TorrServer -> multiple materialized STRM/NFO trees.
 
 Development plan: [ROADMAP.md](ROADMAP.md).
 
-**Release status:** v1.4.16 was published on GitHub on 2026-10-30. Development candidate v1.4.17 adds a configurable 50-torrent per-run batch limit with a persistent rotating cursor; it is not yet a production deployment. See [CHANGELOG.md](CHANGELOG.md) for the implementation notes.
+**Release status:** v1.4.17 was published on GitHub on 2026-12-10, then withdrawn from recommended deployment because its batch limit caps the entire TorrServer inventory. Do not install it. The corrected successor is planned as v1.4.18 from the v1.4.16 source baseline. The agreed behavior and follow-up retry design are recorded in [ROADMAP.md](ROADMAP.md#phase-21--limit-only-torrents-that-still-need-filestats-acquisition-decision-fixed-2026-12-10).
 
 TorrServer is the sole source of truth. The service reads its category, metadata and FileStats, then materializes independent Jellyfin and Kodi/Elementum output trees. A persistent cache stores only immutable FileStats inventory; mutable title/category/custom metadata continue to come from the current TorrServer list. The approved replacement design limits only torrents whose valid FileStats are absent from both the current `action=list` item and the local source cache; cache hits and list-embedded FileStats are processed without a count limit. This corrected behavior is not implemented in the withdrawn v1.4.17 release. The entire TorrServer inventory is still checked each run. No external metadata provider is queried.
 
