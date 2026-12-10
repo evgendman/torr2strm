@@ -31,6 +31,10 @@ enabled = true
 # Persistent source-file inventory cache. Only immutable FileStats are stored.
 source_cache_path = "/var/lib/torr2strm/source_cache.json"
 
+# Process at most this many torrents per run. The saved hash cursor rotates
+# through the complete inventory on subsequent runs. Set to 0 for no limit.
+max_torrents_per_run = 50
+
 # Season used when a TV episode cannot be inferred from its file path/title.
 # 0 maps to Jellyfin/Kodi Specials semantics.
 tv_unmatched_season = 0
