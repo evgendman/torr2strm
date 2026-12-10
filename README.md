@@ -1,12 +1,12 @@
-# torr2strm v1.4.16
+# torr2strm v1.4.18
 
 TorrServer -> multiple materialized STRM/NFO trees.
 
 Development plan: [ROADMAP.md](ROADMAP.md).
 
-**Release status:** v1.4.16 has passed GitHub Actions CI (66 tests) and reference MINI-Ubuntu acceptance in temporary copies of the existing Jellyfin/Kodi output trees. The cache, no-op fast path, and self-repair checks passed without changing production output files. Official publication and installation on the reference host are pending; the host remains on v1.4.15 until installation is completed. See [CHANGELOG.md](CHANGELOG.md) for the acceptance record.
+**Release status:** v1.4.18 is the corrected successor to v1.4.16. The v1.4.17 stable release was withdrawn from recommended deployment because its limit capped the entire inventory; do not install v1.4.17. v1.4.18 limits only torrents whose valid FileStats are absent from both the current `action=list` item and the local cache, and adds a persistent three-attempt verification state for repeated FileStats acquisition failures. See [CHANGELOG.md](CHANGELOG.md) and [ROADMAP.md](ROADMAP.md).
 
-TorrServer is the sole source of truth. The service reads its category, metadata and FileStats, then materializes independent Jellyfin and Kodi/Elementum output trees. A persistent cache stores only immutable FileStats inventory; mutable title/category/custom metadata continue to come from the current TorrServer list. No external metadata provider is queried.
+TorrServer is the sole source of truth. The service reads its category, metadata and FileStats, then materializes independent Jellyfin and Kodi/Elementum output trees. A persistent cache stores only immutable FileStats inventory; mutable title/category/custom metadata continue to come from the current TorrServer list. All torrents with valid FileStats in the current list or local cache are processed without a count limit. `[sync].max_torrents_missing_filestats_per_run` (default 50; `0` disables the cap) applies only to hashes missing valid FileStats from both sources. A fair persistent cursor advances through that unresolved queue. Each completed unsuccessful verification window counts once; after three per-torrent failures, the hash becomes terminal and no longer consumes slots. Service-wide network/API errors do not consume attempts. No external metadata provider is queried.
 
 ## Output model
 
