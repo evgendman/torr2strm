@@ -3112,7 +3112,9 @@ class SyncCoordinator:
         if not self.outputs:
             raise ValueError("at least one output must be enabled")
 
-    def _record_filestats_failure(self, torrent_hash: str, title: str, reason: str) -> bool:
+    def _record_filestats_failure(
+        self, torrent_hash: str, title: str, reason: str, reason_code: str,
+    ) -> bool:
         previous = self.filestats_verification.get(torrent_hash, {})
         try:
             attempts = int(previous.get("attempt_count", 0)) + 1
@@ -3128,13 +3130,13 @@ class SyncCoordinator:
         }
         if terminal:
             LOG.error(
-                "FILESTATS_TERMINAL_FAILURE hash=%s title=%r attempts=%d/%d reason=%s",
-                torrent_hash, title, attempts, MAX_FILESTATS_VERIFICATION_ATTEMPTS, clean_reason,
+                "FILESTATS_TERMINAL_FAILURE hash=%s title=%r attempts=%d/%d reason_code=%s reason=%s",
+                torrent_hash, title, attempts, MAX_FILESTATS_VERIFICATION_ATTEMPTS, reason_code, clean_reason,
             )
         else:
             LOG.warning(
-                "FILESTATS_RETRY_WAIT hash=%s title=%r attempts=%d/%d reason=%s retry=next_run",
-                torrent_hash, title, attempts, MAX_FILESTATS_VERIFICATION_ATTEMPTS, clean_reason,
+                "FILESTATS_RETRY_WAIT hash=%s title=%r attempts=%d/%d reason_code=%s reason=%s retry=next_run",
+                torrent_hash, title, attempts, MAX_FILESTATS_VERIFICATION_ATTEMPTS, reason_code, clean_reason,
             )
         return terminal
 
@@ -3424,6 +3426,7 @@ class SyncCoordinator:
                         h,
                         str(get_field(item, "title", "name", default="") or ""),
                         verification_failure_reason or reason,
+                        reason_code,
                     )
                     counted_file_stats_failure = True
                 log_deferred = LOG.info if counted_file_stats_failure else LOG.warning
