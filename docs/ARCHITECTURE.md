@@ -4,6 +4,21 @@
 
 TorrServer is the sole source of truth for torrent membership, info hash, category and mutable metadata. Every run reads current membership and mutable fields through action=list. The synchronizer uses top-level FileStats from the list item when available; otherwise it reuses a validated complete FileStats inventory cached by infohash in /var/lib/torr2strm/source_cache.json. The separate source cache stores only file IDs, relative paths, lengths and original order—not title, category, IDs or custom metadata. New/uncached torrents retain the action=get and metadata-load fallback. The synchronizer then reuses cached NFO streamdetails where available and reconciles independent Jellyfin and Kodi/Elementum projections. After a successful full pass it records an inventory/config signature. A later run may skip quality resolution and output planning only if that signature still matches and every manifest-owned STRM, NFO (including shared tvshow.nfo content hashes), directory and permission validates without symlinked managed paths; any drift falls back to normal reconciliation and self-repair.
 
+## Missing FileStats admission and retry state
+
+The full `action=list` inventory is fetched on every run. A per-run cap applies only after the current list item and the local source cache have both been checked for a complete, validated FileStats inventory:
+
+- A cache hit is processed without a count limit.
+- Valid FileStats embedded in the current `action=list` item are processed without a count limit and do not trigger a detail request.
+- Only a torrent missing valid FileStats from both sources enters the limited acquisition queue. The default `[sync].max_torrents_missing_filestats_per_run` is 50; zero disables the cap.
+- A persistent cursor rotates within this missing-only queue. Items deferred by the cap retain their existing managed Jellyfin/Kodi output and do not increment the verification-attempt counter.
+- A successful full inventory remains authoritative for disappearance cleanup. Skipped/terminal items still present in `action=list` are never mistaken for removed torrents.
+
+The existing source-cache v1 JSON receives optional `filestats_cursor` and `filestats_verification` fields. Existing cache entries and the manifest/NFO schemas are retained. The verification counter is per infohash and counts completed unsuccessful FileStats-acquisition windows, not individual HTTP requests or polls. Up to three completed failures are allowed: the first two wait for a later run; the third becomes terminal. An interrupted window and service-wide connectivity, authentication, rate-limit or API errors do not consume an attempt. A terminal hash is not automatically queried and does not occupy a batching slot. If valid FileStats become available in a later list response, the terminal state is cleared; if the full inventory confirms disappearance, its retry state is pruned.
+
+
+TorrServer is the sole source of truth for torrent membership, info hash, category and mutable metadata. Every run reads current membership and mutable fields through action=list. The synchronizer uses top-level FileStats from the list item when available; otherwise it reuses a validated complete FileStats inventory cached by infohash in /var/lib/torr2strm/source_cache.json. The separate source cache stores only file IDs, relative paths, lengths and original order—not title, category, IDs or custom metadata. New/uncached torrents retain the action=get and metadata-load fallback. The synchronizer then reuses cached NFO streamdetails where available and reconciles independent Jellyfin and Kodi/Elementum projections. After a successful full pass it records an inventory/config signature. A later run may skip quality resolution and output planning only if that signature still matches and every manifest-owned STRM, NFO (including shared tvshow.nfo content hashes), directory and permission validates without symlinked managed paths; any drift falls back to normal reconciliation and self-repair.
+
 ```text
 TorrServer action=list inventory + current custom metadata
         ↓
