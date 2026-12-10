@@ -1,15 +1,15 @@
-# torr2strm v1.4.17
+# torr2strm v1.4.18
 
-> **Withdrawal notice — 2026-12-10:** the published stable v1.4.17 release is superseded and must not be installed. Its `[sync].max_torrents_per_run` setting limits the entire TorrServer inventory, which can delay new torrents behind already processed ones. The corrected behavior is defined in [Phase 21](ROADMAP.md#phase-21--limit-only-torrents-that-still-need-filestats-acquisition-decision-fixed-2026-12-10); the next implementation is planned as v1.4.18 from the v1.4.16 source baseline.
+> **Withdrawal notice — 2026-12-10:** the published stable v1.4.17 release is superseded and must not be installed. Its `[sync].max_torrents_per_run` setting caps the entire TorrServer inventory. The corrected v1.4.18 behavior is developed from the v1.4.16 source tag and caps only torrents missing valid FileStats in both the current `action=list` item and the local cache.
 
 
 TorrServer -> multiple materialized STRM/NFO trees.
 
 Development plan: [ROADMAP.md](ROADMAP.md).
 
-**Release status:** v1.4.17 was published on GitHub on 2026-12-10, then withdrawn from recommended deployment because its batch limit caps the entire TorrServer inventory. Do not install it. The corrected successor is planned as v1.4.18 from the v1.4.16 source baseline. The agreed behavior and follow-up retry design are recorded in [ROADMAP.md](ROADMAP.md#phase-21--limit-only-torrents-that-still-need-filestats-acquisition-decision-fixed-2026-12-10).
+**Release status:** v1.4.18 is a release candidate developed from the v1.4.16 source tag. GitHub Actions passed Python compilation and all 73 tests on 2026-12-10; reference MINI-Ubuntu acceptance and stable release publication are pending. The published v1.4.17 stable release is withdrawn from recommended deployment; do not install it. See [CHANGELOG.md](CHANGELOG.md) and [ROADMAP.md](ROADMAP.md).
 
-TorrServer is the sole source of truth. The service reads its category, metadata and FileStats, then materializes independent Jellyfin and Kodi/Elementum output trees. A persistent cache stores only immutable FileStats inventory; mutable title/category/custom metadata continue to come from the current TorrServer list. The approved replacement design limits only torrents whose valid FileStats are absent from both the current `action=list` item and the local source cache; cache hits and list-embedded FileStats are processed without a count limit. This corrected behavior is not implemented in the withdrawn v1.4.17 release. The entire TorrServer inventory is still checked each run. No external metadata provider is queried.
+TorrServer is the sole source of truth. The service reads its category, metadata and FileStats, then materializes independent Jellyfin and Kodi/Elementum output trees. A persistent cache stores only immutable FileStats inventory; mutable title/category/custom metadata continue to come from the current TorrServer list. All torrents with valid FileStats in the current list or local cache are processed without a count limit. `[sync].max_torrents_missing_filestats_per_run` (default 50; `0` disables the cap) applies only to hashes missing valid FileStats from both sources. A fair persistent cursor advances through that unresolved queue. Each completed unsuccessful verification window counts once; after three per-torrent failures, the hash becomes terminal and no longer consumes slots. Service-wide network/API errors do not consume attempts. No external metadata provider is queried.
 
 ## Output model
 

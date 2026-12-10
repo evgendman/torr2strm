@@ -1,12 +1,21 @@
 # Changelog
 
+## 1.4.18
+
+- Replace the withdrawn v1.4.17 whole-inventory rotating batch with a cap that applies only to torrents whose valid FileStats are absent from both the current `action=list` item and the local source cache.
+- Process all cache hits and all valid FileStats embedded in `action=list` without a count limit. The complete TorrServer inventory remains authoritative for membership and confirmed-disappearance cleanup.
+- Add a fair persistent cursor over only the unresolved missing-FileStats queue. The configurable `[sync].max_torrents_missing_filestats_per_run` defaults to 50; `0` disables the cap.
+- Persist per-infohash FileStats verification state in the existing source cache. The first two completed unsuccessful verification windows enter retry-wait; the third becomes terminal `failed`. Repeated polls within a window count once, and interrupted windows or service-wide network/API errors do not consume attempts.
+- Terminal hashes are not queried automatically and do not consume missing-FileStats slots. Existing managed output is preserved while a terminal hash remains in the full TorrServer inventory; a confirmed source disappearance still cleans it up.
+- Keep manifest schema v5 and NFO format v3 unchanged. The source-cache v1 format gains optional backward-compatible cursor and verification-state fields; existing v1.4.16 cache files remain usable without rebuilding the FileStats inventory.
+- Develop from the v1.4.16 source tag. The previously published v1.4.17 release is withdrawn from recommended deployment and retained only for traceability.
+
 ## 1.4.17
 
-> **Withdrawal notice — 2026-12-10:** This stable release was published, but it is withdrawn from recommended deployment. Do not install it. Its rotating batch limit applies to the entire TorrServer inventory and does not match the agreed requirement to limit only torrents missing valid FileStats in both the current `action=list` response and the local cache. The release tag and archive are retained for traceability; the corrected successor is planned as v1.4.18 from the v1.4.16 source baseline.
-
+> **Withdrawal notice — 2026-12-10:** This stable release was published, but it is withdrawn from recommended deployment. Do not install it. Its rotating batch limit applies to the entire TorrServer inventory and does not match the approved requirement to limit only torrents missing valid FileStats in both the current `action=list` response and the local cache. The release tag and archive are retained for traceability; v1.4.18 replaces its implementation using the v1.4.16 source baseline.
 
 - Add a configurable per-run inventory batch limit (`[sync].max_torrents_per_run`, default 50; `0` disables the limit).
-- Persist a rotating infohash cursor in the existing source cache so each completed run advances to the next batch instead of repeatedly selecting the same first entries.
+- Persist a rotating infohash cursor in the existing source cache so each completed run advances to the next batch.
 - Preserve already-managed Jellyfin/Kodi outputs for still-listed torrents outside the current batch, while continuing to prune genuinely disappeared torrents using the complete `action=list` inventory.
 - Keep the source-cache and output-manifest schemas unchanged; add regression tests for cursor rotation, cross-run progress, skipped-output preservation, and confirmed-disappearance cleanup.
 
@@ -20,10 +29,9 @@
 - Add a guarded whole-inventory fast path: skip quality/NFO resolution and output regeneration only when the complete input/config signature matches and every managed STRM/NFO remains intact; missing or modified files trigger normal self-repair. Verify shared tvshow.nfo content hashes and reject symlinked managed paths before fast-path entry.
 - Keep manifest schema v5, NFO format v3, media-tree contracts, output reconciliation, and reverse-deletion safety unchanged.
 
-### v1.4.16 release and reference acceptance — 2026-10-30
+### v1.4.16 candidate validation — 2026-10-30
 
 - Final GitHub Actions CI passed on commit `4ed684ea1ae2a67fae686ff81c857133bf6cb7ea`: Python compilation and all 66 regression tests passed.
-- The official GitHub Release `v1.4.16` was published successfully. On MINI-Ubuntu, the release archive passed the published `SHA256SUMS` check (`5d55324493987ee4c46e8756e49aa626a3e03e22b43c553aa3872c36c0ae3112`); compilation and all 66 tests in the extracted official archive passed.
 - Reference MINI-Ubuntu dry-run processed all 635 TorrServer inventory entries with `quality_ready=635` and `failed=0`. The initial cache-empty pass reported `list=1,get=1236,playlist=618,polls=618,cache_hits=0,cache_misses=618`; the 7 embedded and 10 top-level FileStats entries came directly from `action=list`.
 - An isolated cache warm-up against the live TorrServer populated 635 cache entries. The second run completed in 2.62 seconds with `get=0,playlist=0,polls=0,cache_hits=594,cache_misses=0,list_embedded=7,list_file_stats=34`, `unchanged=1270`, and `failed=0`.
 - A self-repair check deliberately removed a managed STRM and modified a shared Kodi `tvshow.nfo` in the isolated output tree. The fast path declined, full reconciliation restored both files, and the following run re-entered the fast path.

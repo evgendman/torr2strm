@@ -1,4 +1,4 @@
-# torr2strm v1.4.16
+# torr2strm v1.4.18
 # Two independent materialized trees are generated from one TorrServer source.
 # Jellyfin keeps the existing default root below; Kodi/Elementum gets a second root.
 
@@ -31,9 +31,10 @@ enabled = true
 # Persistent source-file inventory cache. Only immutable FileStats are stored.
 source_cache_path = "/var/lib/torr2strm/source_cache.json"
 
-# Process at most this many torrents per run. The saved hash cursor rotates
-# through the complete inventory on subsequent runs. Set to 0 for no limit.
-max_torrents_per_run = 50
+# Maximum number of torrents per run that lack valid FileStats in both
+# the current action=list response and the local source cache. All others
+# are processed without a count limit. Set to 0 for no limit.
+max_torrents_missing_filestats_per_run = 50
 
 # Season used when a TV episode cannot be inferred from its file path/title.
 # 0 maps to Jellyfin/Kodi Specials semantics.

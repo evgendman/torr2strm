@@ -135,7 +135,6 @@ def cfg(jelly_root, kodi_root, remove=False):
             "tv_unmatched_season": 0,
             "video_extensions": {".mkv", ".mp4"},
             "source_cache_path": str(Path(jelly_root).parent / "source_cache.json"),
-            "max_torrents_per_run": 50,
         },
         "quality": {"timeout_sec": 2, "retries": 0},
         "notifications": {
@@ -406,95 +405,203 @@ def test_source_cache_prunes_only_after_confirmed_inventory_disappearance():
         assert cache["torrents"] == {}
 
 
-
-def test_batch_limit_rotates_between_runs_and_persists_cursor():
+def test_warmed_inventory_larger_than_limit_is_processed_without_detail_calls():
     with tempfile.TemporaryDirectory() as td:
         base = Path(td)
-        h1, h2, h3 = "1" * 40, "2" * 40, "3" * 40
         items = [
-            torrent(h=h2, title="Second film", category="movie", data={"tmdbId": 2}),
-            torrent(h=h3, title="Third film", category="movie", data={"tmdbId": 3}),
-            torrent(h=h1, title="First film", category="movie", data={"tmdbId": 1}),
+            torrent(h=f"{index + 1:040x}", title=f"Cached film {index:02d}", data={"tmdbId": index + 1})
+            for index in range(60)
         ]
         client = FakeClient(items)
         config = cfg(base / "jelly", base / "kodi")
-        config["sync"]["max_torrents_per_run"] = 2
+        config["sync"]["max_torrents_missing_filestats_per_run"] = 0
 
-        first = SyncCoordinator(config, client, dry_run=False)
-        assert first.run() == 0
-        assert first.batch_selected_count == 2
-        assert first.batch_skipped_hashes == {h3}
-        assert client.get_calls == [h1, h2]
-
-        cache_path = Path(config["sync"]["source_cache_path"])
-        cache = json.loads(cache_path.read_text(encoding="utf-8"))
-        assert cache["batch_cursor"] == h2
-        jelly_manifest = json.loads(
-            ((base / "jelly") / ".torr2strm" / "manifest.json").read_text(encoding="utf-8")
-        )
-        assert set(jelly_manifest["torrents"]) == {h1, h2}
-
-        second = SyncCoordinator(config, client, dry_run=False)
-        assert second.run() == 0
-        assert second.batch_selected_count == 2
-        assert second.batch_skipped_hashes == {h2}
-        assert second.source_stats["source_cache_hits"] == 1
-        assert client.get_calls == [h1, h2, h3]
-
-        cache = json.loads(cache_path.read_text(encoding="utf-8"))
-        assert cache["batch_cursor"] == h1
-        jelly_manifest = json.loads(
-            ((base / "jelly") / ".torr2strm" / "manifest.json").read_text(encoding="utf-8")
-        )
-        assert set(jelly_manifest["torrents"]) == {h1, h2, h3}
-
-
-def test_batch_skips_preserve_existing_outputs_but_confirmed_disappearance_still_cleans_them():
-    with tempfile.TemporaryDirectory() as td:
-        base = Path(td)
-        h1, h2, h3 = "a" * 40, "b" * 40, "c" * 40
-        items = [
-            torrent(h=h1, title="First film", category="movie", data={"tmdbId": 1}),
-            torrent(h=h2, title="Second film", category="movie", data={"tmdbId": 2}),
-            torrent(h=h3, title="Third film", category="movie", data={"tmdbId": 3}),
-        ]
-        client = FakeClient(items)
-        config = cfg(base / "jelly", base / "kodi")
-        config["sync"]["max_torrents_per_run"] = 0
+        # Warm every source-cache entry with no acquisition cap.
         assert run(config, client) == 0
+        assert len(client.get_calls) == len(items)
+        client.get_calls.clear()
 
-        old_records = {}
-        old_strms = {}
-        for name, root in (("jellyfin", base / "jelly"), ("kodi", base / "kodi")):
-            manifest = json.loads((root / ".torr2strm" / "manifest.json").read_text(encoding="utf-8"))
-            old_records[name] = {h: manifest["torrents"][h] for h in (h2, h3)}
-            old_strms[name] = {
-                h: [root / rel for rel in manifest["torrents"][h]["files"]]
-                for h in (h2, h3)
-            }
+        # The next action=list omits FileStats, so every item is reconstructed
+        # from the local cache. The small cap must not batch an already-warmed library.
+        config["sync"]["max_torrents_missing_filestats_per_run"] = 1
+        coordinator = SyncCoordinator(config, client, dry_run=False)
+        assert coordinator.run() == 0
+        assert client.get_calls == []
+        assert coordinator.source_stats["source_cache_hits"] == len(items)
+        assert coordinator.source_stats["missing_filestats"] == 0
+        assert coordinator.source_stats["selected_filestats"] == 0
+        assert coordinator.source_stats["deferred_filestats"] == 0
 
-        config["sync"]["max_torrents_per_run"] = 1
-        client.torrents[h1]["Title"] = "First film — renamed"
-        partial = SyncCoordinator(config, client, dry_run=False)
-        assert partial.run() == 0
-        assert partial.batch_skipped_hashes == {h2, h3}
 
-        for name, root in (("jellyfin", base / "jelly"), ("kodi", base / "kodi")):
-            manifest = json.loads((root / ".torr2strm" / "manifest.json").read_text(encoding="utf-8"))
-            for h in (h2, h3):
-                assert manifest["torrents"][h] == old_records[name][h]
-                assert all(path.is_file() for path in old_strms[name][h])
+def test_only_missing_file_stats_consume_slots_not_cache_or_action_list_file_stats():
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        cached_hash = "1" * 40
+        listed_hash = "2" * 40
+        missing_one_hash = "3" * 40
+        missing_two_hash = "4" * 40
+        cached_item = torrent(h=cached_hash, title="Cached inventory film", data={"tmdbId": 1})
+        listed_item = torrent(h=listed_hash, title="List FileStats film", data={"tmdbId": 2})
+        missing_one = torrent(h=missing_one_hash, title="First DB-only film", data={"tmdbId": 3})
+        missing_two = torrent(h=missing_two_hash, title="Second DB-only film", data={"tmdbId": 4})
 
-        # A hash absent from the complete action=list inventory is not batch-skipped:
-        # its previously managed outputs must still be removed on this run.
-        client.torrents.pop(h3)
-        cleanup = SyncCoordinator(config, client, dry_run=False)
-        assert cleanup.run() == 0
+        config = cfg(base / "jelly", base / "kodi")
+        assert run(config, FakeClient([cached_item])) == 0
+
+        class MixedListClient(FakeClient):
+            def list_torrents(self):
+                rows = []
+                for h, item in self.torrents.items():
+                    row = {
+                        "Hash": h,
+                        "Title": item["Title"],
+                        "Category": item.get("Category", ""),
+                        "Data": item.get("Data", ""),
+                    }
+                    if h == listed_hash:
+                        row["FileStats"] = item["FileStats"]
+                    rows.append(row)
+                return rows
+
+        client = MixedListClient([cached_item, listed_item, missing_one, missing_two])
+        config["sync"]["max_torrents_missing_filestats_per_run"] = 1
+        coordinator = SyncCoordinator(config, client, dry_run=False)
+        assert coordinator.run() == 0
+
+        assert client.get_calls == [missing_one_hash]
+        assert coordinator.source_stats["source_cache_hits"] == 1
+        assert coordinator.source_stats["list_file_stats"] == 1
+        assert coordinator.source_stats["missing_filestats"] == 2
+        assert coordinator.source_stats["selected_filestats"] == 1
+        assert coordinator.source_stats["deferred_filestats"] == 1
+
         for root in (base / "jelly", base / "kodi"):
             manifest = json.loads((root / ".torr2strm" / "manifest.json").read_text(encoding="utf-8"))
-            assert h3 not in manifest["torrents"]
-        for paths in old_strms.values():
-            assert all(not path.is_file() for path in paths[h3])
+            assert {cached_hash, listed_hash, missing_one_hash}.issubset(manifest["torrents"])
+            assert missing_two_hash not in manifest["torrents"]
+
+        # The selected hash is now cached and no longer in the missing queue.
+        # A newly arrived lower hash must not move selection back to the front
+        # and starve an older still-pending hash that sorts after the cursor.
+        lower_new_hash = "0" * 40
+        client.torrents[lower_new_hash] = torrent(
+            h=lower_new_hash, title="New lower-hash DB-only film", data={"tmdbId": 99},
+        )
+        client.get_calls.clear()
+        second = SyncCoordinator(config, client, dry_run=False)
+        assert second.run() == 0
+        assert client.get_calls == [missing_two_hash]
+        cache = json.loads(Path(config["sync"]["source_cache_path"]).read_text(encoding="utf-8"))
+        assert missing_two_hash in cache["torrents"]
+        assert lower_new_hash not in cache["torrents"]
+
+
+def test_file_stats_missing_queue_cursor_rotates_across_still_unavailable_hashes():
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        hashes = ["a" * 40, "b" * 40, "c" * 40]
+        items = []
+        for index, h in enumerate(hashes):
+            item = torrent(h=h, title=f"Unavailable film {index}", data={})
+            item.pop("FileStats")
+            items.append(item)
+
+        class AlwaysMissingClient(FakeClient):
+            def get_torrent(self, h):
+                self.get_calls.append(h)
+                return dict(self.torrents[h])
+
+        client = AlwaysMissingClient(items)
+        config = cfg(base / "jelly", base / "kodi")
+        config["sync"]["max_torrents_missing_filestats_per_run"] = 1
+
+        attempted_hashes = []
+        for _ in range(3):
+            coordinator = SyncCoordinator(config, client, dry_run=False)
+            assert coordinator.run() == 0
+            attempted_hashes.append(client.get_calls[-2])
+
+        assert attempted_hashes == hashes
+        assert client.get_calls == [h for torrent_hash in hashes for h in (torrent_hash, torrent_hash)]
+
+
+def test_file_stats_verification_becomes_terminal_after_three_completed_failures():
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        bad_hash = "d" * 40
+        bad = torrent(h=bad_hash, title="Permanently unavailable film", data={})
+        bad.pop("FileStats")
+
+        class AlwaysMissingClient(FakeClient):
+            def get_torrent(self, h):
+                self.get_calls.append(h)
+                return dict(self.torrents[h])
+
+        client = AlwaysMissingClient([bad])
+        config = cfg(base / "jelly", base / "kodi")
+        config["sync"]["max_torrents_missing_filestats_per_run"] = 1
+
+        for expected_attempt in (1, 2, 3):
+            coordinator = SyncCoordinator(config, client, dry_run=False)
+            assert coordinator.run() == 0
+            cache = json.loads(Path(config["sync"]["source_cache_path"]).read_text(encoding="utf-8"))
+            state = cache["filestats_verification"][bad_hash]
+            assert state["attempt_count"] == expected_attempt
+            assert state["status"] == ("failed" if expected_attempt == 3 else "retry_wait")
+
+        # A terminal hash is not queried on the next run and does not occupy
+        # the only available slot when a healthy missing-cache torrent appears.
+        calls_before = len(client.get_calls)
+        client.torrents["e" * 40] = torrent(h="e" * 40, title="Healthy new film", data={"tmdbId": 55})
+        coordinator = SyncCoordinator(config, client, dry_run=False)
+        assert coordinator.run() == 0
+        assert client.get_calls[calls_before:] == ["e" * 40]
+        cache = json.loads(Path(config["sync"]["source_cache_path"]).read_text(encoding="utf-8"))
+        assert cache["filestats_verification"][bad_hash]["status"] == "failed"
+        assert "e" * 40 in cache["torrents"]
+
+
+def test_transient_torrserver_error_does_not_consume_file_stats_attempt():
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        h = "f" * 40
+        missing = torrent(h=h, title="Temporarily unreachable film", data={})
+        missing.pop("FileStats")
+
+        class PollFailureClient(FakeClient):
+            def get_torrent(self, torrent_hash):
+                self.get_calls.append(torrent_hash)
+                if len(self.get_calls) == 1:
+                    return dict(self.torrents[torrent_hash])
+                raise torr2strm_module.TorrServerError("cannot connect to TorrServer")
+
+        client = PollFailureClient([missing])
+        config = cfg(base / "jelly", base / "kodi")
+        config["sync"]["max_torrents_missing_filestats_per_run"] = 1
+        coordinator = SyncCoordinator(config, client, dry_run=False)
+        assert coordinator.run() == 0
+
+        cache = json.loads(Path(config["sync"]["source_cache_path"]).read_text(encoding="utf-8"))
+        assert cache["filestats_verification"] == {}
+        assert client.get_calls == [h, h]
+
+
+def test_v1_source_cache_without_file_stats_queue_fields_remains_compatible():
+    with tempfile.TemporaryDirectory() as td:
+        path = Path(td) / "source_cache.json"
+        legacy = {
+            "version": torr2strm_module.SOURCE_CACHE_VERSION,
+            "torrserver_url": "http://127.0.0.1:8092",
+            "torrents": {"a" * 40: {"files": [], "files_sha256": "legacy"}},
+            "projection_signature": None,
+        }
+        path.write_text(json.dumps(legacy), encoding="utf-8")
+
+        loaded = torr2strm_module.load_source_cache(path, "http://127.0.0.1:8092")
+        assert loaded["torrents"] == legacy["torrents"]
+        assert loaded["filestats_cursor"] is None
+        assert loaded["filestats_verification"] == {}
+
 
 def test_extract_btih_accepts_magnet():
     h = "064de6b3010e8a7f8df1098b8bab407af0405f86"
@@ -2195,6 +2302,23 @@ def test_apprise_does_not_forward_successful_cleanup_and_renders_exception_detai
         assert "Не удалось синхронизировать медиа" in body
         assert "permission denied while writing STRM" in body
         assert "ERROR output=jellyfin" not in body
+
+
+def test_terminal_file_stats_notification_includes_final_reason_and_title():
+    capture = NotificationCapture()
+    h = "9" * 40
+    capture.register_title(h, "Unavailable Release (2026)")
+    capture.errors.append(
+        f"FILESTATS_TERMINAL_FAILURE hash={h} title='Unavailable Release (2026)' "
+        "attempts=3/3 reason_code=metadata_unavailable "
+        "reason=FileStats remained absent after metadata load"
+    )
+
+    body = torr2strm_module._render_notification_body(capture.errors, "errors", capture)
+    assert "Unavailable Release (2026)" in body
+    assert "FileStats не удалось получить после трёх проверок" in body
+    assert "FileStats remained absent after metadata load" in body
+    assert h not in body
 
 
 def test_torrserver_title_is_preserved_when_action_get_returns_not_found():

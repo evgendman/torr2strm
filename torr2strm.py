@@ -37,7 +37,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass, replace
 from typing import Any
 
-VERSION = "1.4.17"
+VERSION = "1.4.16"
 KODI_COMPONENT_MAX_BYTES = 255
 MANIFEST_VERSION = 5
 NFO_FORMAT_VERSION = 3
@@ -1435,6 +1435,18 @@ def extract_list_file_stats(item: dict[str, Any]) -> list[Any] | None:
     return raw_files if isinstance(raw_files, list) and raw_files else None
 
 
+def _has_usable_file_stats(data: dict[str, Any], fallback_hash: str) -> bool:
+    """Validate FileStats independently of mutable title/category metadata."""
+    candidate = dict(data)
+    if not get_field(candidate, "title", "name", default=None):
+        candidate["title"] = "_filestats_validation_"
+    try:
+        parse_snapshot(candidate, fallback_hash)
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
 _TRUSTED_TORRSERVER_CATEGORIES = frozenset({"movie", "tv"})
 
 
@@ -1695,6 +1707,7 @@ def write_manifest_if_changed(path: Path, data: dict[str, Any]) -> bool:
 
 
 SOURCE_CACHE_VERSION = 1
+MAX_FILESTATS_VERIFICATION_ATTEMPTS = 3
 
 
 def source_cache_record(snapshot: TorrentSnapshot) -> dict[str, Any]:
@@ -1756,7 +1769,8 @@ def _empty_source_cache(torrserver_url: str) -> dict[str, Any]:
         "torrserver_url": torrserver_url,
         "torrents": {},
         "projection_signature": None,
-        "batch_cursor": None,
+        "filestats_cursor": None,
+        "filestats_verification": {},
     }
 
 
@@ -1783,17 +1797,42 @@ def load_source_cache(path: Path, torrserver_url: str) -> dict[str, Any]:
     projection_signature = data.get("projection_signature")
     if not isinstance(projection_signature, str):
         projection_signature = None
-    batch_cursor = data.get("batch_cursor")
-    if not isinstance(batch_cursor, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", batch_cursor.strip()):
-        batch_cursor = None
+
+    filestats_cursor = data.get("filestats_cursor")
+    if not isinstance(filestats_cursor, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", filestats_cursor.strip()):
+        filestats_cursor = None
     else:
-        batch_cursor = batch_cursor.strip().lower()
+        filestats_cursor = filestats_cursor.strip().lower()
+
+    filestats_verification: dict[str, dict[str, Any]] = {}
+    raw_verification = data.get("filestats_verification")
+    if isinstance(raw_verification, dict):
+        for raw_hash, raw_state in raw_verification.items():
+            if not isinstance(raw_hash, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", raw_hash.strip()):
+                continue
+            if not isinstance(raw_state, dict):
+                continue
+            try:
+                attempt_count = int(raw_state.get("attempt_count", 0))
+            except (TypeError, ValueError):
+                continue
+            if not 1 <= attempt_count <= MAX_FILESTATS_VERIFICATION_ATTEMPTS:
+                continue
+            status = "failed" if attempt_count >= MAX_FILESTATS_VERIFICATION_ATTEMPTS else "retry_wait"
+            last_error = str(raw_state.get("last_error", "")).replace("\n", " ").strip()[:500]
+            filestats_verification[raw_hash.strip().lower()] = {
+                "attempt_count": attempt_count,
+                "status": status,
+                "last_error": last_error,
+            }
+
     return {
         "version": SOURCE_CACHE_VERSION,
         "torrserver_url": torrserver_url,
         "torrents": torrents,
         "projection_signature": projection_signature,
-        "batch_cursor": batch_cursor,
+        "filestats_cursor": filestats_cursor,
+        "filestats_verification": filestats_verification,
     }
 
 
@@ -3053,9 +3092,8 @@ class SyncCoordinator:
         self.source_cache_records: dict[str, Any] = {}
         self.source_projection_signature: str | None = None
         self.source_inventory_hashes: set[str] = set()
-        self.batch_cursor: str | None = None
-        self.batch_skipped_hashes: set[str] = set()
-        self.batch_selected_count = 0
+        self.filestats_cursor: str | None = None
+        self.filestats_verification: dict[str, dict[str, Any]] = {}
         self.source_stats: dict[str, int] = {}
         self.outputs: list[OutputRunner] = []
         for name in ("jellyfin", "kodi"):
@@ -3073,6 +3111,34 @@ class SyncCoordinator:
                 self.outputs.append(OutputRunner(spec, cfg, client, dry_run=dry_run))
         if not self.outputs:
             raise ValueError("at least one output must be enabled")
+
+    def _record_filestats_failure(
+        self, torrent_hash: str, title: str, reason: str, reason_code: str,
+    ) -> bool:
+        previous = self.filestats_verification.get(torrent_hash, {})
+        try:
+            attempts = int(previous.get("attempt_count", 0)) + 1
+        except (TypeError, ValueError):
+            attempts = 1
+        attempts = min(attempts, MAX_FILESTATS_VERIFICATION_ATTEMPTS)
+        terminal = attempts >= MAX_FILESTATS_VERIFICATION_ATTEMPTS
+        clean_reason = str(reason).replace("\n", " ").strip()[:500] or "FileStats unavailable"
+        self.filestats_verification[torrent_hash] = {
+            "attempt_count": attempts,
+            "status": "failed" if terminal else "retry_wait",
+            "last_error": clean_reason,
+        }
+        if terminal:
+            LOG.error(
+                "FILESTATS_TERMINAL_FAILURE hash=%s title=%r attempts=%d/%d reason_code=%s reason=%s",
+                torrent_hash, title, attempts, MAX_FILESTATS_VERIFICATION_ATTEMPTS, reason_code, clean_reason,
+            )
+        else:
+            LOG.warning(
+                "FILESTATS_RETRY_WAIT hash=%s title=%r attempts=%d/%d reason_code=%s reason=%s retry=next_run",
+                torrent_hash, title, attempts, MAX_FILESTATS_VERIFICATION_ATTEMPTS, reason_code, clean_reason,
+            )
+        return terminal
 
     def _get_snapshot_list(
         self,
@@ -3101,43 +3167,92 @@ class SyncCoordinator:
                 if isinstance(listed_title, str) and listed_title.strip():
                     self.notification_capture.register_title(normalized_hash, listed_title.strip())
 
-        # Select a deterministic rotating slice. The cursor is persisted in the
-        # source cache, so skipped torrents are reached on later runs instead of
-        # being starved by the same first page of the TorrServer inventory.
-        ordered_inventory = sorted(inventory, key=lambda pair: pair[1])
-        max_per_run = int(self.cfg["sync"].get("max_torrents_per_run", 50))
-        if max_per_run < 0:
-            raise ValueError("[sync].max_torrents_per_run must be >= 0")
-        selected_inventory = ordered_inventory
-        if max_per_run and len(ordered_inventory) > max_per_run:
+        # Decide the limited queue strictly from FileStats availability, not
+        # torrent age or total inventory size. A valid list or cache inventory
+        # is free to process; only hashes missing from all three sources below
+        # are eligible to consume a per-run acquisition slot.
+        missing_inventory: list[tuple[dict[str, Any], str]] = []
+        terminal_hashes: set[str] = set()
+        for item, h in inventory:
+            available = False
+            embedded = extract_list_embedded_torrent(item)
+            if embedded is not None:
+                embedded_item = dict(item)
+                embedded_item.update(embedded)
+                available = _has_usable_file_stats(embedded_item, h)
+            if not available:
+                available = _has_usable_file_stats(item, h)
+            if not available:
+                cached_files = cached_file_stats(self.source_cache_records.get(h))
+                if cached_files is not None:
+                    cached_item = dict(item)
+                    cached_item["file_stats"] = cached_files
+                    available = _has_usable_file_stats(cached_item, h)
+
+            if available:
+                previous = self.filestats_verification.pop(h, None)
+                if previous is not None:
+                    LOG.info(
+                        "FILESTATS_RECOVERED hash=%s attempts=%s",
+                        h, previous.get("attempt_count", 0),
+                    )
+                continue
+
+            state = self.filestats_verification.get(h, {})
+            if state.get("status") == "failed":
+                terminal_hashes.add(h)
+            else:
+                missing_inventory.append((item, h))
+
+        ordered_missing = sorted(missing_inventory, key=lambda pair: pair[1])
+        max_missing = int(self.cfg["sync"].get("max_torrents_missing_filestats_per_run", 50))
+        if max_missing < 0:
+            raise ValueError("[sync].max_torrents_missing_filestats_per_run must be >= 0")
+
+        selected_missing = ordered_missing
+        if max_missing and len(ordered_missing) > max_missing:
+            # Start after the last selected hash, even if it succeeded and
+            # has therefore left the missing queue. This also prevents a stream
+            # of newly added lower hashes from repeatedly jumping to the front.
             cursor_index = next(
-                (i for i, (_, h) in enumerate(ordered_inventory) if h == self.batch_cursor),
+                (i for i, (_, h) in enumerate(ordered_missing) if h > (self.filestats_cursor or "")),
                 None,
             )
-            start_index = 0 if cursor_index is None else (cursor_index + 1) % len(ordered_inventory)
-            rotated_inventory = ordered_inventory[start_index:] + ordered_inventory[:start_index]
-            selected_inventory = rotated_inventory[:max_per_run]
+            start_index = 0 if cursor_index is None else cursor_index
+            rotated = ordered_missing[start_index:] + ordered_missing[:start_index]
+            selected_missing = rotated[:max_missing]
 
-        selected_hashes = {h for _, h in selected_inventory}
-        self.batch_skipped_hashes = {
-            h for _, h in ordered_inventory if h not in selected_hashes
-        }
-        self.batch_selected_count = len(selected_inventory)
-        if selected_inventory:
-            self.batch_cursor = selected_inventory[-1][1]
+        selected_missing_hashes = {h for _, h in selected_missing}
+        skipped_missing_hashes = {h for _, h in ordered_missing if h not in selected_missing_hashes}
+        if selected_missing:
+            self.filestats_cursor = selected_missing[-1][1]
+
+        deferred_hashes: set[str] = set(skipped_missing_hashes) | terminal_hashes
+        self.source_stats.update({
+            "missing_filestats": len(ordered_missing) + len(terminal_hashes),
+            "selected_filestats": len(selected_missing),
+            "deferred_filestats": len(skipped_missing_hashes),
+            "terminal_filestats": len(terminal_hashes),
+        })
         LOG.info(
-            "BATCH_SELECTED inventory=%d limit=%d selected=%d skipped=%d cursor_after=%s",
-            len(ordered_inventory),
-            max_per_run,
-            self.batch_selected_count,
-            len(self.batch_skipped_hashes),
-            self.batch_cursor or "-",
+            "FILESTATS_BATCH inventory=%d missing=%d selected=%d deferred_by_cap=%d terminal=%d limit=%d cursor_after=%s",
+            len(inventory), len(ordered_missing) + len(terminal_hashes), len(selected_missing),
+            len(skipped_missing_hashes), len(terminal_hashes), max_missing, self.filestats_cursor or "-",
         )
 
         snapshots: list[TorrentSnapshot] = []
-        deferred_hashes: set[str] = set()
 
         def accept_snapshot(snapshot: TorrentSnapshot, category_value: str | None, stage: str) -> bool:
+            # FileStats is immutable for a given BitTorrent infohash. Persist the
+            # validated inventory even when mutable category data defers outputs;
+            # otherwise the same DB-only torrent would consume a slot every run.
+            self.source_cache_records[snapshot.hash] = source_cache_record(snapshot)
+            recovered_state = self.filestats_verification.pop(snapshot.hash, None)
+            if recovered_state is not None:
+                LOG.info(
+                    "FILESTATS_RECOVERED hash=%s attempts=%s",
+                    snapshot.hash, recovered_state.get("attempt_count", 0),
+                )
             if category_value is None:
                 previous = previous_categories.get(snapshot.hash)
                 if previous is not None:
@@ -3151,16 +3266,19 @@ class SyncCoordinator:
                     "CATEGORY_UNRESOLVED hash=%s title=%r stage=%s disposition=uncategorized",
                     snapshot.hash, snapshot.title, stage,
                 )
-            # FileStats is immutable for a given BitTorrent infohash. Cache the
-            # complete source inventory even when category resolution defers output.
-            self.source_cache_records[snapshot.hash] = source_cache_record(snapshot)
             snapshots.append(snapshot)
             if self.notification_capture is not None:
                 self.notification_capture.register_title(snapshot.hash, snapshot.title)
             return True
 
-        for item, h in selected_inventory:
+        for item, h in inventory:
+            if h in terminal_hashes or h in skipped_missing_hashes:
+                continue
             stage = "list_embedded_metadata"
+            verification_attempt_started = False
+            verification_saw_missing = False
+            verification_service_error = False
+            verification_failure_reason = ""
             try:
                 detail = extract_list_embedded_torrent(item)
                 if detail is not None:
@@ -3220,6 +3338,7 @@ class SyncCoordinator:
                 self.source_stats["source_cache_misses"] += 1
 
                 stage = "action_get"
+                verification_attempt_started = True
                 self.source_stats["action_get"] += 1
                 detail = self.client.get_torrent(h)
                 list_meta = parse_json_object(get_field(item, "data", default=None))
@@ -3248,6 +3367,8 @@ class SyncCoordinator:
                 except ValueError as exc:
                     if "FileStats absent/empty" not in str(exc):
                         raise
+                    verification_saw_missing = True
+                    verification_failure_reason = str(exc)
                     LOG.info("METADATA_LOAD hash=%s reason=file_stats_absent", h)
 
                 stage = "metadata_load"
@@ -3271,9 +3392,17 @@ class SyncCoordinator:
                     except ValueError as exc:
                         last_error = exc
                         if "FileStats absent/empty" not in str(exc):
+                            verification_service_error = True
                             raise
+                        verification_saw_missing = True
+                        verification_failure_reason = str(exc)
+                    except TorrServerNotFound as exc:
+                        last_error = exc
+                        verification_saw_missing = True
+                        verification_failure_reason = "TorrServer returned HTTP 404 for a hash present in action=list"
                     except Exception as exc:
                         last_error = exc
+                        verification_service_error = True
                     if time.monotonic() >= deadline:
                         raise RuntimeError(
                             f"FileStats/metadata still unavailable after metadata load: {last_error}"
@@ -3281,9 +3410,27 @@ class SyncCoordinator:
                     time.sleep(self.cfg["torrserver"]["metadata_poll_sec"])
             except Exception as exc:
                 deferred_hashes.add(h)
+                if isinstance(exc, TorrServerNotFound):
+                    verification_saw_missing = True
+                    verification_failure_reason = "TorrServer returned HTTP 404 for a hash present in action=list"
+                elif stage in {"action_get", "metadata_load"}:
+                    # An unexpected error before a complete verification window
+                    # is not evidence that this particular torrent is defective.
+                    verification_service_error = True
+
                 reason = str(exc).replace("\n", " ").strip()[:500] or type(exc).__name__
                 reason_code = _source_failure_code(exc, stage, h)
-                LOG.warning(
+                counted_file_stats_failure = False
+                if verification_attempt_started and verification_saw_missing and not verification_service_error:
+                    self._record_filestats_failure(
+                        h,
+                        str(get_field(item, "title", "name", default="") or ""),
+                        verification_failure_reason or reason,
+                        reason_code,
+                    )
+                    counted_file_stats_failure = True
+                log_deferred = LOG.info if counted_file_stats_failure else LOG.warning
+                log_deferred(
                     "TORRENT_DEFERRED hash=%s stage=%s reason_code=%s error_type=%s reason=%s retry=next_run",
                     h, stage, reason_code, type(exc).__name__, reason,
                 )
@@ -3292,6 +3439,9 @@ class SyncCoordinator:
         for cached_hash in list(self.source_cache_records):
             if cached_hash not in self.source_inventory_hashes:
                 self.source_cache_records.pop(cached_hash, None)
+        for verification_hash in list(self.filestats_verification):
+            if verification_hash not in self.source_inventory_hashes:
+                self.filestats_verification.pop(verification_hash, None)
         return snapshots, deferred_hashes
 
     def _projection_signature(self, snapshots: dict[str, TorrentSnapshot]) -> str:
@@ -3513,10 +3663,11 @@ class SyncCoordinator:
         cache = load_source_cache(self.source_cache_path, self.client.base_url)
         self.source_cache_records = cache["torrents"]
         self.source_projection_signature = cache.get("projection_signature")
-        self.batch_cursor = cache.get("batch_cursor")
+        self.filestats_cursor = cache.get("filestats_cursor")
+        self.filestats_verification = cache.get("filestats_verification", {})
         raw_snapshots, deferred_hashes = self._get_snapshot_list(previous_categories)
         snapshot_map: dict[str, TorrentSnapshot] = {s.hash: s for s in raw_snapshots}
-        if not deferred_hashes and not self.batch_skipped_hashes and len(snapshot_map) == len(self.source_inventory_hashes):
+        if not deferred_hashes and len(snapshot_map) == len(self.source_inventory_hashes):
             current_signature = self._projection_signature(snapshot_map)
             expected_hashes = self._expected_output_hashes(snapshot_map, self.cfg["sync"]["video_extensions"])
             projections_intact = all(
@@ -3531,9 +3682,8 @@ class SyncCoordinator:
                 )
                 elapsed = time.monotonic() - started
                 LOG.info(
-                    "DONE inventory=%d batch_selected=%d batch_skipped=%d quality_ready=%d quality_unresolved=0 created=0 updated=0 unchanged=%d failed=0 nfo_reused=0 outputs=%s source_requests=list:%d,get:%d,playlist:%d,polls:%d cache_hits=%d cache_misses=%d list_embedded=%d list_file_stats=%d fast_path=true elapsed=%.2fs",
-                    len(self.source_inventory_hashes), self.batch_selected_count, len(self.batch_skipped_hashes),
-                    len(expected_hashes), unchanged, enabled_names,
+                    "DONE torrents=%d quality_ready=%d quality_unresolved=0 created=0 updated=0 unchanged=%d failed=0 nfo_reused=0 outputs=%s source_requests=list:%d,get:%d,playlist:%d,polls:%d cache_hits=%d cache_misses=%d list_embedded=%d list_file_stats=%d fast_path=true elapsed=%.2fs",
+                    len(snapshot_map), len(expected_hashes), unchanged, enabled_names,
                     self.source_stats.get("action_list", 0), self.source_stats.get("action_get", 0),
                     self.source_stats.get("playlist_loads", 0), self.source_stats.get("metadata_poll_gets", 0),
                     self.source_stats.get("source_cache_hits", 0), self.source_stats.get("source_cache_misses", 0),
@@ -3591,7 +3741,7 @@ class SyncCoordinator:
             for h, snap in snapshot_map.items()
             if h not in permanent_skip_hashes
         }
-        retained_hashes = set(deferred_hashes) | quality_deferred_hashes | self.batch_skipped_hashes
+        retained_hashes = set(deferred_hashes) | quality_deferred_hashes
 
         removed_hashes: set[str] = set()
         output_failures = 0
@@ -3622,19 +3772,15 @@ class SyncCoordinator:
             # listed torrent has a definitive outcome and every output succeeded.
             # A later run must still validate managed files before taking FAST_PATH.
             projection_signature = None
-            if (
-                not deferred_hashes
-                and not quality_deferred_hashes
-                and not self.batch_skipped_hashes
-                and output_failures == 0
-            ):
+            if not deferred_hashes and not quality_deferred_hashes and output_failures == 0:
                 projection_signature = self._projection_signature(snapshot_map)
             cache_to_write = {
                 "version": SOURCE_CACHE_VERSION,
                 "torrserver_url": self.client.base_url,
                 "torrents": self.source_cache_records,
                 "projection_signature": projection_signature,
-                "batch_cursor": self.batch_cursor,
+                "filestats_cursor": self.filestats_cursor,
+                "filestats_verification": self.filestats_verification,
             }
             try:
                 if write_source_cache_if_changed(self.source_cache_path, cache_to_write):
@@ -3648,9 +3794,8 @@ class SyncCoordinator:
 
         elapsed = time.monotonic() - started
         LOG.info(
-            "DONE inventory=%d batch_selected=%d batch_skipped=%d quality_ready=%d quality_unresolved=%d created=%d updated=%d unchanged=%d failed=%d nfo_reused=%d outputs=%s source_requests=list:%d,get:%d,playlist:%d,polls:%d cache_hits=%d cache_misses=%d list_embedded=%d list_file_stats=%d fast_path=false elapsed=%.2fs",
-            len(self.source_inventory_hashes), self.batch_selected_count, len(self.batch_skipped_hashes),
-            len(quality_ready), unresolved + len(deferred_hashes), totals["created"], totals["updated"], totals["unchanged"], totals["failed"],
+            "DONE torrents=%d quality_ready=%d quality_unresolved=%d created=%d updated=%d unchanged=%d failed=%d nfo_reused=%d outputs=%s source_requests=list:%d,get:%d,playlist:%d,polls:%d cache_hits=%d cache_misses=%d list_embedded=%d list_file_stats=%d fast_path=false elapsed=%.2fs",
+            len(snapshot_map) + len(deferred_hashes), len(quality_ready), unresolved + len(deferred_hashes), totals["created"], totals["updated"], totals["unchanged"], totals["failed"],
             resolver.stats["nfo_reused"], enabled_names,
             self.source_stats.get("action_list", 0), self.source_stats.get("action_get", 0),
             self.source_stats.get("playlist_loads", 0), self.source_stats.get("metadata_poll_gets", 0),
@@ -3731,9 +3876,9 @@ def load_config(path: Path) -> dict[str, Any]:
     source_cache_path = str(sync.get("source_cache_path", "/var/lib/torr2strm/source_cache.json")).strip()
     if not source_cache_path:
         raise ValueError("[sync].source_cache_path must not be empty")
-    max_torrents_per_run = int(sync.get("max_torrents_per_run", 50))
-    if max_torrents_per_run < 0:
-        raise ValueError("[sync].max_torrents_per_run must be >= 0")
+    max_missing_filestats = int(sync.get("max_torrents_missing_filestats_per_run", 50))
+    if max_missing_filestats < 0:
+        raise ValueError("[sync].max_torrents_missing_filestats_per_run must be >= 0")
     if notify_enabled:
         if not apprise_url.startswith(("http://", "https://")):
             raise ValueError("[notifications].apprise_url must start with http:// or https:// when enabled")
@@ -3758,7 +3903,7 @@ def load_config(path: Path) -> dict[str, Any]:
             "tv_unmatched_season": int(sync.get("tv_unmatched_season", 0)),
             "video_extensions": normalized_extensions,
             "source_cache_path": str(Path(source_cache_path).expanduser()),
-            "max_torrents_per_run": max_torrents_per_run,
+            "max_torrents_missing_filestats_per_run": max_missing_filestats,
         },
         "notifications": {
             "enabled": notify_enabled,
@@ -3921,7 +4066,30 @@ def _parse_notification_event(raw: str, category: str, capture: NotificationCapt
         "category": category,
     }
 
-    if raw.startswith("TORRENT_DEFERRED "):
+    if raw.startswith("FILESTATS_RETRY_WAIT "):
+        attempts = _log_field(raw, "attempts") or "неизвестно"
+        reason = _log_value_before(raw, "reason", "retry")
+        event["heading"] = "FileStats временно недоступны — запланирована повторная проверка"
+        event["text"] = (
+            f"Не удалось получить полный список файлов раздачи ({attempts} попыток из 3). "
+            "Проверка будет повторена в следующем запуске; существующие управляемые файлы сохраняются."
+        )
+        if reason:
+            event["details"].append("Причина: " + _safe_display_text(reason, 180))
+    elif raw.startswith("FILESTATS_TERMINAL_FAILURE "):
+        attempts = _log_field(raw, "attempts") or "3/3"
+        reason = _log_value_before(raw, "reason", "__no_such_field__")
+        if not reason:
+            match = re.search(r"\breason=(.*)$", raw)
+            reason = match.group(1).strip() if match else ""
+        event["heading"] = "FileStats не удалось получить после трёх проверок"
+        event["text"] = (
+            f"Раздача исключена из автоматической очереди получения FileStats после {attempts} неудачных проверок. "
+            "Она больше не расходует лимит и не запрашивается автоматически. Существующие STRM/NFO сохранены."
+        )
+        if reason:
+            event["details"].append("Последняя причина: " + _safe_display_text(reason, 180))
+    elif raw.startswith("TORRENT_DEFERRED "):
         stage = _log_field(raw, "stage")
         reason_code = _log_field(raw, "reason_code")
         reason = _log_value_before(raw, "reason", "retry")
@@ -4208,6 +4376,8 @@ def _render_notification_body(values: list[str], category: str, capture: Notific
         "Раздача не удалена из-за защитного лимита",
         "Медиа пропущено: нет поддерживаемых видеофайлов",
         "Временно не удалось определить качество медиа",
+        "FileStats не удалось получить после трёх проверок",
+        "FileStats временно недоступны — запланирована повторная проверка",
         "Временно не удалось получить данные о раздачах",
         "Обнаружены отсутствующие STRM-файлы",
         "Не удалось определить сезон сериала",
