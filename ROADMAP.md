@@ -1,5 +1,7 @@
 # torr2strm Development Roadmap
 
+> **v1.4.17 withdrawal notice (2026-12-10):** the stable GitHub Release was published but is withdrawn from recommended deployment; do not install it. Its rotating limit incorrectly capped the entire TorrServer inventory. The corrected v1.4.18 implementation was developed from the v1.4.16 source tag; the v1.4.17 tag/archive are retained for traceability.
+
 > **v1.4.12 was published, installed, and accepted on the reference mini-PC on 2026-10-23.** GitHub Actions passed compilation and 49 regression tests. The controlled mini-PC sync verified the Kodi TV canonical-directory migration for all 10 episodes, preserved every STRM payload, and a second live run reported `created=0 updated=0 unchanged=304 failed=1` with no path, mode, `mtime`, or `ctime` changes across 3,401 inspected filesystem objects. Phases 14–16 are accepted for the tested scenarios. Jellyfin log review for 12:10–12:39 showed periodic Webhook notifier completion roughly every 91 seconds, with no explicit scan/refresh/watcher entries in the filtered lines; the dashboard showed the last full-library scan about four hours earlier (duration about one minute). This is reasonable acceptance evidence, not proof that no incremental refresh occurred. The timer was enabled at 12:52:38 +05 on 2026-10-23. Its immediate catch-up activation completed at 12:53:05 and two normal five-minute periodic activations ran 12:57:39–12:58:05 and 13:02:40–13:03:07. All three exited successfully with `created=0 updated=0 unchanged=304 failed=1`. Jellyfin's filtered log showed only its existing ~91-second Webhook notifier cadence and no explicit scan/refresh/watcher entries around either periodic cycle. No recurrence of the suspected scanning anomaly was observed during these two cycles; this does not prove that no incremental refresh occurred. Phase 10, the separate torr2jellyfin orchestration interface, remains deferred.
 > **v1.4.15 was published, installed, and accepted on reference MINI-Ubuntu on 2026-10-29.** GitHub Actions passed compilation and all 59 tests for PR #22. The official release archive checksum and installed-source SHA-256 were verified. A controlled live sync completed with exit status 0 across 635 torrents (`quality_ready=635 quality_unresolved=0 created=0 updated=15 unchanged=1255 failed=0`, 311.28 seconds). Post-sync validation passed for both 635-record manifests, all 33 corrected-season STRMs in each of the Jellyfin and Kodi output trees, and Kodi episode numbering for X-Files S03 (24 episodes) and The Umbrella Academy S03 (10 episodes). The timer was restored and verified active/enabled. The dry-run's Jellyfin-removal logging gap remains a non-blocking follow-up; no second idempotency run is claimed.
 > Baseline: prior implementation v1.4.0.
@@ -753,4 +755,49 @@ This follow-up is intentionally **non-blocking for v1.4.15**: the released v1.4.
 - [ ] Publish v1.4.16 and install it on reference MINI-Ubuntu; verify the installed version, first production sync and persistent cache before restarting the enabled timer.
 
 
+
+
+
+## Phase 21 — Limit only torrents that still need FileStats acquisition (v1.4.18)
+
+**Status: implemented; automated CI and reference-host acceptance recorded in the v1.4.18 release record.** The branch was created directly from tag `v1.4.16` (commit `1a127cc96a4916d843c2dbae2ff9447a1ce3c03d`). This corrects the withdrawn v1.4.17 implementation, which limited the complete inventory.
+
+### Implemented behavior
+
+1. Request the complete TorrServer `action=list` inventory on every service run. The full list remains authoritative for source membership and confirmed-disappearance cleanup.
+2. A torrent has usable FileStats when a complete, validated inventory is available in the current `action=list` item or the persistent local source cache.
+3. Process all cache hits and all valid list-embedded FileStats without a per-run count limit. A valid list response does not trigger a redundant `action=get` or `/playlist` request.
+4. Apply `[sync].max_torrents_missing_filestats_per_run` only to hashes missing valid FileStats from both sources. Default: 50; zero disables the cap.
+5. Rotate fairly within only the missing-FileStats queue using the persisted `filestats_cursor`; cap-deferred entries are preserved for later runs and do not consume verification attempts.
+6. Keep existing managed outputs for still-listed cap-deferred and terminal items. Clean up only when a successfully fetched full inventory confirms source disappearance.
+7. Save the cursor and retry-state fields additively in source-cache v1, preserving existing cache records; manifest schema v5 and NFO format v3 remain unchanged.
+
+### Regression requirements covered
+
+- A warmed inventory of 60 torrents is processed in one run with a configured cap of one and zero detail requests.
+- Mixed cache-hit, list-embedded and missing-FileStats entries prove only the last group consumes slots.
+- A missing-only queue rotates across hashes that remain unavailable, so one failure does not starve other candidates.
+- Config validation, unlimited mode, cache compatibility, still-listed output preservation and confirmed-disappearance cleanup remain covered by the suite.
+
+## Phase 22 — Bounded retries and terminal failure for unavailable FileStats (v1.4.18)
+
+**Status: implemented; automated CI and reference-host acceptance recorded in the v1.4.18 release record.** The retry state is deliberately separate from the cached FileStats inventory: an infohash can have retry/terminal state without having usable FileStats.
+
+### Implemented behavior
+
+1. Persist per-infohash `attempt_count`, `status` and the last failure reason in the source cache.
+2. Count a completed unsuccessful FileStats acquisition window once, regardless of how many `action=get` polls occurred within it. A process interruption does not write an attempt.
+3. First and second failed windows persist `retry_wait` for the next run. The third sets terminal `failed`.
+4. Network/connectivity, authentication, rate-limit, API/service-wide failures do not consume per-torrent attempts. A listed hash that receives HTTP 404 from exact-hash `action=get` is counted as a failed per-hash check.
+5. Terminal hashes are excluded from automatic detail retrieval and the Phase 21 cap. Existing managed output remains in place while the hash remains in a successful full inventory.
+6. Valid FileStats from a later current list item/cache recovery clears retry/terminal state. A successful full inventory that no longer contains the hash prunes its state.
+7. Retry state is written with the existing atomic source-cache update. A corrupt/mismatched cache continues to degrade to the existing safe cache-rebuild path.
+
+### Regression requirements covered
+
+- Three separate completed failure windows transition from `retry_wait` to terminal `failed`.
+- Repeated polls increment only once per completed window.
+- A service error during a metadata wait does not consume an attempt.
+- A terminal hash is not queried on the next run and does not occupy a slot needed by a healthy torrent.
+- Source-cache compatibility, state persistence and recovery paths are exercised.
 
