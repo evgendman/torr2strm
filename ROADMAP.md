@@ -760,7 +760,7 @@ This follow-up is intentionally **non-blocking for v1.4.15**: the released v1.4.
 
 ## Phase 21 — Limit only torrents that still need FileStats acquisition (v1.4.18)
 
-**Status: implemented; automated CI and reference-host acceptance recorded in the v1.4.18 release record.** The branch was created directly from tag `v1.4.16` (commit `1a127cc96a4916d843c2dbae2ff9447a1ce3c03d`). This corrects the withdrawn v1.4.17 implementation, which limited the complete inventory.
+**Status: implementation complete; GitHub Actions passed Python compilation and all 73 tests on 2026-12-10. Reference MINI-Ubuntu acceptance is pending.** The branch was created directly from tag `v1.4.16` (commit `1a127cc96a4916d843c2dbae2ff9447a1ce3c03d`). This corrects the withdrawn v1.4.17 implementation, which limited the complete inventory.
 
 ### Implemented behavior
 
@@ -781,7 +781,7 @@ This follow-up is intentionally **non-blocking for v1.4.15**: the released v1.4.
 
 ## Phase 22 — Bounded retries and terminal failure for unavailable FileStats (v1.4.18)
 
-**Status: implemented; automated CI and reference-host acceptance recorded in the v1.4.18 release record.** The retry state is deliberately separate from the cached FileStats inventory: an infohash can have retry/terminal state without having usable FileStats.
+**Status: implementation complete; GitHub Actions passed Python compilation and all 73 tests on 2026-12-10. Reference MINI-Ubuntu acceptance is pending.** The retry state is deliberately separate from the cached FileStats inventory: an infohash can have retry/terminal state without having usable FileStats.
 
 ### Implemented behavior
 
