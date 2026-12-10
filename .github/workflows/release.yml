@@ -98,14 +98,25 @@ jobs:
           # If a prior attempt created the release but failed while uploading
           # assets, verify that the tag resolves to this commit and finish upload.
           for attempt in 1 2 3 4 5; do
-            release_json="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" 2>/dev/null || true)"
-            if [[ -n "$release_json" ]]; then
+            # Use the command's exit status, not stdout: gh api may print the
+            # JSON body of an HTTP 404 ("Not Found") even though no release exists.
+            if release_json="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" 2>/dev/null)"; then
               tag_commit="$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq '.sha' 2>/dev/null || true)"
-              if [[ "$tag_commit" != "$GITHUB_SHA" ]]; then
-                echo "Release $tag exists but does not point to this workflow commit ($GITHUB_SHA); refusing to overwrite it." >&2
+              if [[ -z "$tag_commit" ]] || ! git merge-base --is-ancestor "$tag_commit" "$GITHUB_SHA"; then
+                echo "Release $tag exists but its tag is not an ancestor of this workflow commit; refusing to overwrite it." >&2
                 exit 1
               fi
-              echo "Release $tag already exists for this commit; ensuring assets are uploaded."
+              # A release created by an earlier attempt may legitimately point
+              # to its initial v1.4.18 publication commit. It is safe to finish
+              # uploading only when every file included in the archive is
+              # byte-for-byte identical between that tag and this run.
+              if ! git diff --quiet "$tag_commit" "$GITHUB_SHA" -- \
+                torr2strm.py VERSION RELEASE_VERSION CHANGELOG.md README.md install.sh \
+                etc systemd tests docs project; then
+                echo "Release $tag does not contain the exact package sources from this run; refusing to overwrite it." >&2
+                exit 1
+              fi
+              echo "Release $tag exists with identical package sources; ensuring assets are uploaded."
               if gh release upload "$tag" "$archive" SHA256SUMS --repo "$GITHUB_REPOSITORY" --clobber; then
                 exit 0
               fi
