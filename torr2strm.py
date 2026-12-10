@@ -3112,7 +3112,7 @@ class SyncCoordinator:
         if not self.outputs:
             raise ValueError("at least one output must be enabled")
 
-    def _record_filestats_failure(self, torrent_hash: str, title: str, reason: str) -> None:
+    def _record_filestats_failure(self, torrent_hash: str, title: str, reason: str) -> bool:
         previous = self.filestats_verification.get(torrent_hash, {})
         try:
             attempts = int(previous.get("attempt_count", 0)) + 1
@@ -3136,6 +3136,7 @@ class SyncCoordinator:
                 "FILESTATS_RETRY_WAIT hash=%s title=%r attempts=%d/%d reason=%s retry=next_run",
                 torrent_hash, title, attempts, MAX_FILESTATS_VERIFICATION_ATTEMPTS, clean_reason,
             )
+        return terminal
 
     def _get_snapshot_list(
         self,
@@ -3417,13 +3418,16 @@ class SyncCoordinator:
 
                 reason = str(exc).replace("\n", " ").strip()[:500] or type(exc).__name__
                 reason_code = _source_failure_code(exc, stage, h)
+                counted_file_stats_failure = False
                 if verification_attempt_started and verification_saw_missing and not verification_service_error:
                     self._record_filestats_failure(
                         h,
                         str(get_field(item, "title", "name", default="") or ""),
                         verification_failure_reason or reason,
                     )
-                LOG.warning(
+                    counted_file_stats_failure = True
+                log_deferred = LOG.info if counted_file_stats_failure else LOG.warning
+                log_deferred(
                     "TORRENT_DEFERRED hash=%s stage=%s reason_code=%s error_type=%s reason=%s retry=next_run",
                     h, stage, reason_code, type(exc).__name__, reason,
                 )
