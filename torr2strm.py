@@ -37,7 +37,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass, replace
 from typing import Any
 
-VERSION = "1.4.16"
+VERSION = "1.4.17"
 KODI_COMPONENT_MAX_BYTES = 255
 MANIFEST_VERSION = 5
 NFO_FORMAT_VERSION = 3
@@ -1756,6 +1756,7 @@ def _empty_source_cache(torrserver_url: str) -> dict[str, Any]:
         "torrserver_url": torrserver_url,
         "torrents": {},
         "projection_signature": None,
+        "batch_cursor": None,
     }
 
 
@@ -1782,11 +1783,17 @@ def load_source_cache(path: Path, torrserver_url: str) -> dict[str, Any]:
     projection_signature = data.get("projection_signature")
     if not isinstance(projection_signature, str):
         projection_signature = None
+    batch_cursor = data.get("batch_cursor")
+    if not isinstance(batch_cursor, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", batch_cursor.strip()):
+        batch_cursor = None
+    else:
+        batch_cursor = batch_cursor.strip().lower()
     return {
         "version": SOURCE_CACHE_VERSION,
         "torrserver_url": torrserver_url,
         "torrents": torrents,
         "projection_signature": projection_signature,
+        "batch_cursor": batch_cursor,
     }
 
 
@@ -3046,6 +3053,9 @@ class SyncCoordinator:
         self.source_cache_records: dict[str, Any] = {}
         self.source_projection_signature: str | None = None
         self.source_inventory_hashes: set[str] = set()
+        self.batch_cursor: str | None = None
+        self.batch_skipped_hashes: set[str] = set()
+        self.batch_selected_count = 0
         self.source_stats: dict[str, int] = {}
         self.outputs: list[OutputRunner] = []
         for name in ("jellyfin", "kodi"):
@@ -3091,6 +3101,39 @@ class SyncCoordinator:
                 if isinstance(listed_title, str) and listed_title.strip():
                     self.notification_capture.register_title(normalized_hash, listed_title.strip())
 
+        # Select a deterministic rotating slice. The cursor is persisted in the
+        # source cache, so skipped torrents are reached on later runs instead of
+        # being starved by the same first page of the TorrServer inventory.
+        ordered_inventory = sorted(inventory, key=lambda pair: pair[1])
+        max_per_run = int(self.cfg["sync"].get("max_torrents_per_run", 50))
+        if max_per_run < 0:
+            raise ValueError("[sync].max_torrents_per_run must be >= 0")
+        selected_inventory = ordered_inventory
+        if max_per_run and len(ordered_inventory) > max_per_run:
+            cursor_index = next(
+                (i for i, (_, h) in enumerate(ordered_inventory) if h == self.batch_cursor),
+                None,
+            )
+            start_index = 0 if cursor_index is None else (cursor_index + 1) % len(ordered_inventory)
+            rotated_inventory = ordered_inventory[start_index:] + ordered_inventory[:start_index]
+            selected_inventory = rotated_inventory[:max_per_run]
+
+        selected_hashes = {h for _, h in selected_inventory}
+        self.batch_skipped_hashes = {
+            h for _, h in ordered_inventory if h not in selected_hashes
+        }
+        self.batch_selected_count = len(selected_inventory)
+        if selected_inventory:
+            self.batch_cursor = selected_inventory[-1][1]
+        LOG.info(
+            "BATCH_SELECTED inventory=%d limit=%d selected=%d skipped=%d cursor_after=%s",
+            len(ordered_inventory),
+            max_per_run,
+            self.batch_selected_count,
+            len(self.batch_skipped_hashes),
+            self.batch_cursor or "-",
+        )
+
         snapshots: list[TorrentSnapshot] = []
         deferred_hashes: set[str] = set()
 
@@ -3116,7 +3159,7 @@ class SyncCoordinator:
                 self.notification_capture.register_title(snapshot.hash, snapshot.title)
             return True
 
-        for item, h in inventory:
+        for item, h in selected_inventory:
             stage = "list_embedded_metadata"
             try:
                 detail = extract_list_embedded_torrent(item)
@@ -3470,9 +3513,10 @@ class SyncCoordinator:
         cache = load_source_cache(self.source_cache_path, self.client.base_url)
         self.source_cache_records = cache["torrents"]
         self.source_projection_signature = cache.get("projection_signature")
+        self.batch_cursor = cache.get("batch_cursor")
         raw_snapshots, deferred_hashes = self._get_snapshot_list(previous_categories)
         snapshot_map: dict[str, TorrentSnapshot] = {s.hash: s for s in raw_snapshots}
-        if not deferred_hashes and len(snapshot_map) == len(self.source_inventory_hashes):
+        if not deferred_hashes and not self.batch_skipped_hashes and len(snapshot_map) == len(self.source_inventory_hashes):
             current_signature = self._projection_signature(snapshot_map)
             expected_hashes = self._expected_output_hashes(snapshot_map, self.cfg["sync"]["video_extensions"])
             projections_intact = all(
@@ -3487,8 +3531,9 @@ class SyncCoordinator:
                 )
                 elapsed = time.monotonic() - started
                 LOG.info(
-                    "DONE torrents=%d quality_ready=%d quality_unresolved=0 created=0 updated=0 unchanged=%d failed=0 nfo_reused=0 outputs=%s source_requests=list:%d,get:%d,playlist:%d,polls:%d cache_hits=%d cache_misses=%d list_embedded=%d list_file_stats=%d fast_path=true elapsed=%.2fs",
-                    len(snapshot_map), len(expected_hashes), unchanged, enabled_names,
+                    "DONE inventory=%d batch_selected=%d batch_skipped=%d quality_ready=%d quality_unresolved=0 created=0 updated=0 unchanged=%d failed=0 nfo_reused=0 outputs=%s source_requests=list:%d,get:%d,playlist:%d,polls:%d cache_hits=%d cache_misses=%d list_embedded=%d list_file_stats=%d fast_path=true elapsed=%.2fs",
+                    len(self.source_inventory_hashes), self.batch_selected_count, len(self.batch_skipped_hashes),
+                    len(expected_hashes), unchanged, enabled_names,
                     self.source_stats.get("action_list", 0), self.source_stats.get("action_get", 0),
                     self.source_stats.get("playlist_loads", 0), self.source_stats.get("metadata_poll_gets", 0),
                     self.source_stats.get("source_cache_hits", 0), self.source_stats.get("source_cache_misses", 0),
@@ -3546,7 +3591,7 @@ class SyncCoordinator:
             for h, snap in snapshot_map.items()
             if h not in permanent_skip_hashes
         }
-        retained_hashes = set(deferred_hashes) | quality_deferred_hashes
+        retained_hashes = set(deferred_hashes) | quality_deferred_hashes | self.batch_skipped_hashes
 
         removed_hashes: set[str] = set()
         output_failures = 0
@@ -3577,13 +3622,19 @@ class SyncCoordinator:
             # listed torrent has a definitive outcome and every output succeeded.
             # A later run must still validate managed files before taking FAST_PATH.
             projection_signature = None
-            if not deferred_hashes and not quality_deferred_hashes and output_failures == 0:
+            if (
+                not deferred_hashes
+                and not quality_deferred_hashes
+                and not self.batch_skipped_hashes
+                and output_failures == 0
+            ):
                 projection_signature = self._projection_signature(snapshot_map)
             cache_to_write = {
                 "version": SOURCE_CACHE_VERSION,
                 "torrserver_url": self.client.base_url,
                 "torrents": self.source_cache_records,
                 "projection_signature": projection_signature,
+                "batch_cursor": self.batch_cursor,
             }
             try:
                 if write_source_cache_if_changed(self.source_cache_path, cache_to_write):
@@ -3597,8 +3648,9 @@ class SyncCoordinator:
 
         elapsed = time.monotonic() - started
         LOG.info(
-            "DONE torrents=%d quality_ready=%d quality_unresolved=%d created=%d updated=%d unchanged=%d failed=%d nfo_reused=%d outputs=%s source_requests=list:%d,get:%d,playlist:%d,polls:%d cache_hits=%d cache_misses=%d list_embedded=%d list_file_stats=%d fast_path=false elapsed=%.2fs",
-            len(snapshot_map) + len(deferred_hashes), len(quality_ready), unresolved + len(deferred_hashes), totals["created"], totals["updated"], totals["unchanged"], totals["failed"],
+            "DONE inventory=%d batch_selected=%d batch_skipped=%d quality_ready=%d quality_unresolved=%d created=%d updated=%d unchanged=%d failed=%d nfo_reused=%d outputs=%s source_requests=list:%d,get:%d,playlist:%d,polls:%d cache_hits=%d cache_misses=%d list_embedded=%d list_file_stats=%d fast_path=false elapsed=%.2fs",
+            len(self.source_inventory_hashes), self.batch_selected_count, len(self.batch_skipped_hashes),
+            len(quality_ready), unresolved + len(deferred_hashes), totals["created"], totals["updated"], totals["unchanged"], totals["failed"],
             resolver.stats["nfo_reused"], enabled_names,
             self.source_stats.get("action_list", 0), self.source_stats.get("action_get", 0),
             self.source_stats.get("playlist_loads", 0), self.source_stats.get("metadata_poll_gets", 0),
@@ -3679,6 +3731,9 @@ def load_config(path: Path) -> dict[str, Any]:
     source_cache_path = str(sync.get("source_cache_path", "/var/lib/torr2strm/source_cache.json")).strip()
     if not source_cache_path:
         raise ValueError("[sync].source_cache_path must not be empty")
+    max_torrents_per_run = int(sync.get("max_torrents_per_run", 50))
+    if max_torrents_per_run < 0:
+        raise ValueError("[sync].max_torrents_per_run must be >= 0")
     if notify_enabled:
         if not apprise_url.startswith(("http://", "https://")):
             raise ValueError("[notifications].apprise_url must start with http:// or https:// when enabled")
@@ -3703,6 +3758,7 @@ def load_config(path: Path) -> dict[str, Any]:
             "tv_unmatched_season": int(sync.get("tv_unmatched_season", 0)),
             "video_extensions": normalized_extensions,
             "source_cache_path": str(Path(source_cache_path).expanduser()),
+            "max_torrents_per_run": max_torrents_per_run,
         },
         "notifications": {
             "enabled": notify_enabled,
