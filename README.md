@@ -1,12 +1,12 @@
-# torr2strm v1.4.16
+# torr2strm v1.4.17
 
 TorrServer -> multiple materialized STRM/NFO trees.
 
 Development plan: [ROADMAP.md](ROADMAP.md).
 
-**Release status:** v1.4.16 was published on GitHub on 2026-10-30. GitHub Actions CI passed all 66 tests; the official archive checksum and bundled test suite were verified on reference MINI-Ubuntu. Copy-based acceptance of the existing Jellyfin/Kodi output trees passed, including cache reuse, fast-path and self-repair checks. Production installation is pending; the reference host remains on v1.4.15 until deployment is completed. See [CHANGELOG.md](CHANGELOG.md) for the acceptance record.
+**Release status:** v1.4.16 was published on GitHub on 2026-10-30. Development candidate v1.4.17 adds a configurable 50-torrent per-run batch limit with a persistent rotating cursor; it is not yet a production deployment. See [CHANGELOG.md](CHANGELOG.md) for the implementation notes.
 
-TorrServer is the sole source of truth. The service reads its category, metadata and FileStats, then materializes independent Jellyfin and Kodi/Elementum output trees. A persistent cache stores only immutable FileStats inventory; mutable title/category/custom metadata continue to come from the current TorrServer list. No external metadata provider is queried.
+TorrServer is the sole source of truth. The service reads its category, metadata and FileStats, then materializes independent Jellyfin and Kodi/Elementum output trees. A persistent cache stores only immutable FileStats inventory; mutable title/category/custom metadata continue to come from the current TorrServer list. For large inventories, `[sync].max_torrents_per_run` limits detailed processing to a rotating batch (default 50; 0 disables the limit); skipped still-listed torrents retain existing outputs until a later batch processes them. The entire TorrServer inventory is still checked each run. No external metadata provider is queried.
 
 ## Output model
 
