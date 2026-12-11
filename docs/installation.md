@@ -1,80 +1,102 @@
 # Installation and upgrade
 
-The standalone package installs `/opt/torr2strm/torr2strm.py`, the example and production TOML files under `/etc/torr2strm/`, and the systemd service/timer units.
+The standalone package installs the application, example configuration and systemd units:
 
-Requirements: Python 3.11 or newer, systemd, and a reachable TorrServer HTTP API. torr2strm does not run local ffprobe, request TorrServer `/ffp/`, or call external metadata providers.
+- `/opt/torr2strm/torr2strm.py`
+- `/etc/torr2strm/config.toml.example`
+- `/etc/torr2strm/config.toml` (created only when it does not already exist)
+- `/etc/systemd/system/torr2strm.service`
+- `/etc/systemd/system/torr2strm.timer`
 
-## Upgrade to v1.4.8
+Requirements: Python 3.11 or newer, systemd, and a reachable TorrServer HTTP API. The service does not run local ffprobe, request TorrServer `/ffp/`, or call external metadata providers.
 
-This is an in-place code/configuration upgrade. It does not require deleting or rebuilding output trees for a schema migration. Preserve `/etc/torr2strm/config.toml`, both output roots, and TorrServer data. The new `[notifications]` section is optional and disabled by default; merge it into the production config only when enabling Apprise.
+## Install a stable release
 
-1. Download the reviewed source, compile it and run tests:
+Use an official tag and its two release assets. The release page is the source of truth for the current stable version: [GitHub Releases](https://github.com/evgendman/torr2strm/releases).
 
-   ```bash
-   set -euo pipefail
-   SRC="$(mktemp -d /tmp/torr2strm-v1.4.8.XXXXXX)"
-   git clone https://github.com/evgendman/torr2strm.git "$SRC"
-   git -C "$SRC" checkout work/torr2strm-v1.4.8-quality-recovery-apprise
-   python3 -m compileall -q "$SRC/torr2strm.py" "$SRC/tests"
-   (cd "$SRC" && python3 -m pytest -q)
-   python3 "$SRC/torr2strm.py" --version
-   printf '%s\n' "$SRC" > /tmp/torr2strm-v1.4.8-source-path
-   ```
+The following example uses v1.4.19; change `VERSION` only to another published stable version.
 
-   After the changes pass CI and are published, use the official `v1.4.8` tag instead of the review branch.
+\`\`\`bash
+set -euo pipefail
 
-2. Back up the current program, configuration and units under `/tmp`, record timer state, then stop the timer and wait for a running oneshot:
+VERSION=1.4.19
+WORKDIR="$HOME/torr2strm-release-v$VERSION"
+RELEASE_URL="https://github.com/evgendman/torr2strm/releases/download/v$VERSION"
 
-   ```bash
-   set -euo pipefail
-   BACKUP="$(mktemp -d /tmp/torr2strm-backup.XXXXXX)"
-   chmod 0700 "$BACKUP"
-   sudo cp -a /opt/torr2strm/torr2strm.py "$BACKUP/"
-   sudo cp -a /etc/torr2strm "$BACKUP/config"
-   sudo cp -a /etc/systemd/system/torr2strm.service /etc/systemd/system/torr2strm.timer "$BACKUP/"
-   if systemctl is-enabled --quiet torr2strm.timer 2>/dev/null; then echo enabled > "$BACKUP/timer-state"; else echo disabled > "$BACKUP/timer-state"; fi
-   printf '%s\n' "$BACKUP" | sudo tee /tmp/torr2strm-v1.4.8-backup-path >/dev/null
-   sudo systemctl stop torr2strm.timer
-   while systemctl is-active --quiet torr2strm.service; do sleep 1; done
-   ```
+mkdir -p "$WORKDIR"
+cd "$WORKDIR"
 
-3. Install the new source and units. The installer preserves the existing production configuration and prior timer enablement; it does not clear media roots:
+curl -fL "$RELEASE_URL/SHA256SUMS" -o SHA256SUMS
+curl -fL "$RELEASE_URL/torr2strm-v$VERSION.tar.gz" -o "torr2strm-v$VERSION.tar.gz"
+sha256sum -c SHA256SUMS
 
-   ```bash
-   SRC="$(cat /tmp/torr2strm-v1.4.8-source-path)"
-   sudo "$SRC/install.sh"
-   /usr/bin/python3 /opt/torr2strm/torr2strm.py --version
-   sudo cmp "$SRC/torr2strm.py" /opt/torr2strm/torr2strm.py
-   ```
+tar -xzf "torr2strm-v$VERSION.tar.gz"
+cd "torr2strm-v$VERSION"
 
-4. Only after confirming that the shared gateway has the `arr-stack` key, merge these lines into `/etc/torr2strm/config.toml`. Do not replace the existing config:
+python3 -m compileall -q torr2strm.py tests
+python3 torr2strm.py --version
+\`\`\`
 
-   ```toml
-   [notifications]
-   enabled = true
-   apprise_url = ""
-   apprise_config_key = "arr-stack"
-   service_name = "torr2strm / MINI-Ubuntu"
-   timeout_sec = 5
-   tag_warning = "warnings"
-   tag_critical = "critical"
-   state_path = "/var/lib/torr2strm/notification_state.json"
-   ```
+The GitHub release workflow has already run the complete pytest suite before publishing the archive. To repeat the suite locally, create a virtual environment and install pytest there rather than modifying the system Python:
 
-   Replace the empty `apprise_url` with the exact base URL of the already configured shared gateway; do not append `/notify/arr-stack`. Leave `enabled = false` until the URL and `arr-stack` key have been confirmed. Telegram tokens, chat IDs and topic IDs stay in Apprise. Fingerprints are stored separately from media manifests and prevent identical messages from repeating every five minutes.
+\`\`\`bash
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install --upgrade pip pytest
+python -m pytest -q
+\`\`\`
 
-5. Validate configuration via dry run before starting the timer:
+Before installation, back up the executable, configuration and unit files. Keep the backup under the user's home directory or another deliberate backup location, not in a disposable temporary directory.
 
-   ```bash
-   sudo /usr/bin/python3 /opt/torr2strm/torr2strm.py --config /etc/torr2strm/config.toml --dry-run
-   sudo systemctl daemon-reload
-   sudo systemctl start torr2strm.timer
-   systemctl list-timers torr2strm.timer --all --no-pager
-   sudo journalctl -u torr2strm.service -n 100 --no-pager
-   ```
+\`\`\`bash
+set -euo pipefail
 
-   The dry run does not write output files or remove source torrents. The existing timer remains the standalone scheduler; no torr2jellyfin integration is installed.
+BACKUP="$HOME/torr2strm-backup-v$VERSION-$(date +%Y%m%dT%H%M%S)"
+mkdir -m 0700 "$BACKUP"
 
-## Rollback
+sudo cp -a /opt/torr2strm/torr2strm.py "$BACKUP/"
+sudo cp -a /etc/torr2strm "$BACKUP/config"
+sudo cp -a /etc/systemd/system/torr2strm.service /etc/systemd/system/torr2strm.timer "$BACKUP/"
 
-Stop `torr2strm.timer`, wait for `torr2strm.service` to finish, and restore source/config/unit backups from the path saved in `/tmp/torr2strm-v1.4.8-backup-path`. Run `sudo systemctl daemon-reload`; restore the prior timer state and start it only if it was running before the upgrade. Do not delete or replace either generated output root, either manifest, TorrServer data, or the notification fingerprint file during a code rollback.
+systemctl is-enabled torr2strm.timer > "$BACKUP/timer-enabled" 2>&1 || true
+systemctl is-active torr2strm.timer > "$BACKUP/timer-active" 2>&1 || true
+
+printf 'Backup: %s\\n' "$BACKUP"
+\`\`\`
+
+Run the installer from the extracted release directory:
+
+\`\`\`bash
+sudo ./install.sh
+/usr/bin/python3 /opt/torr2strm/torr2strm.py --version
+\`\`\`
+
+The installer stops the timer and service, replaces the program and shipped units, preserves an existing `/etc/torr2strm/config.toml`, and runs `systemctl daemon-reload`. It remembers whether the timer was enabled and restores its enabled/disabled state, but it does not start the timer or the service. It does not clear either output root, either manifest, TorrServer data, or the source cache.
+
+Review the production configuration and run a controlled dry run before enabling scheduled execution:
+
+\`\`\`bash
+sudo /usr/bin/python3 /opt/torr2strm/torr2strm.py \\
+  --config /etc/torr2strm/config.toml --dry-run
+
+systemctl show torr2strm.service -p Result -p ExecMainStatus --no-pager
+sudo journalctl -u torr2strm.service -n 100 --no-pager
+\`\`\`
+
+`--dry-run` does not create, update or delete managed STRM/NFO output files, manifests or directories, and it does not remove source torrents. It does read TorrServer and may update the source-cache metadata to remove the obsolete v1.4.18 `filestats_cursor` field. If notifications are enabled, dry-run events may still be dispatched through Apprise; use a separate temporary configuration with notifications disabled when notification side effects are not wanted.
+
+After reviewing the result, start the timer only when scheduled synchronization is approved:
+
+\`\`\`bash
+sudo systemctl enable --now torr2strm.timer
+systemctl list-timers --all torr2strm.timer --no-pager
+systemctl is-active torr2strm.timer
+\`\`\`
+
+Enabling the timer can trigger a catch-up run when its monotonic schedule is already due. Follow the service journal until a `DONE` line and verify `Result=success` and `ExecMainStatus=0`.
+
+## Upgrade and rollback safety
+
+For an in-place upgrade, preserve the production TOML file, TorrServer inventory, both configured output roots and both manifests. Manifest schema v5, NFO format v3 and source-cache v1 are compatible with v1.4.19; no clean rebuild or cache reset is required.
+
+To roll back, stop the timer, wait for the oneshot service to finish, restore the backed-up executable, configuration and unit files, run `sudo systemctl daemon-reload`, and restore the timer state recorded before installation. Start the timer only if it was active before the upgrade and the rollback has been reviewed. Do not delete or replace generated output roots, manifests, TorrServer data or source-cache contents as part of a code rollback.
