@@ -76,7 +76,7 @@ The installer stops the timer and service, replaces the program and shipped unit
 Review the production configuration and run a controlled dry run before enabling scheduled execution:
 
 ```bash
-sudo /usr/bin/python3 /opt/torr2strm/torr2strm.py \\
+sudo /usr/bin/python3 /opt/torr2strm/torr2strm.py \
   --config /etc/torr2strm/config.toml --dry-run
 
 systemctl show torr2strm.service -p Result -p ExecMainStatus --no-pager
