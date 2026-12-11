@@ -1,8 +1,8 @@
 # Version model
+Software version: 1.4.19 (candidate; local 75-test suite passed on MINI-Ubuntu; CI/release/deployment pending).
+Software version: 1.4.19 (candidate; deployment pending).
 
-Software version: 1.4.14 (official release published 2026-10-27; installed on reference MINI-Ubuntu on 2026-10-27).
-
-v1.4.14 implements Phase 17 category stability. It retains the validated category from TorrServer action=list when a refreshed action=get response omits it and defers a torrent with an unresolved category if a trusted prior manifest category exists, preserving the previous outputs for that run. Explicit unsupported categories still map to _uncategorized. The structured Apprise notification behavior introduced in v1.4.13 is retained.
+v1.4.19 removes the persisted FileStats queue cursor and selects the first eligible hashes in the order returned by TorrServer action=list. Successful FileStats acquisitions naturally advance the queue; per-torrent failures are retried next run and become terminal after the third completed failed check. The explicit batch setting is 75; zero disables the cap. Existing source-cache v1 data, per-hash verification state, manifest schema v5 and NFO format v3 are retained.
 
 Manifest schema: v5.
 
