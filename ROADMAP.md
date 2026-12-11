@@ -760,7 +760,7 @@ This follow-up is intentionally **non-blocking for v1.4.15**: the released v1.4.
 
 ## Phase 21 — Limit only torrents that still need FileStats acquisition (v1.4.18)
 
-**Status: implemented and published as stable GitHub Release v1.4.18 on 2026-12-10. GitHub Actions passed compilation and all 73 tests. The official archive passed SHA256SUMS and all 73 tests on reference MINI-Ubuntu (Python 3.14.4). Installation and host acceptance are pending.** The branch was created directly from tag `v1.4.16` (commit `1a127cc96a4916d843c2dbae2ff9447a1ce3c03d`). This corrects the withdrawn v1.4.17 implementation, which limited the complete inventory.
+**Status: stable v1.4.18 release published on 2026-12-10; installed on reference MINI-Ubuntu and controlled production trial run passed. The timer remains intentionally disabled pending separate approval.** The branch was created directly from tag `v1.4.16` (commit `1a127cc96a4916d843c2dbae2ff9447a1ce3c03d`). This corrects the withdrawn v1.4.17 implementation, which limited the complete inventory.
 
 ### Implemented behavior
 
@@ -781,7 +781,7 @@ This follow-up is intentionally **non-blocking for v1.4.15**: the released v1.4.
 
 ## Phase 22 — Bounded retries and terminal failure for unavailable FileStats (v1.4.18)
 
-**Status: implemented and published as stable GitHub Release v1.4.18 on 2026-12-10. GitHub Actions passed compilation and all 73 tests. The official archive passed SHA256SUMS and all 73 tests on reference MINI-Ubuntu (Python 3.14.4). Installation and host acceptance are pending.** The retry state is deliberately separate from the cached FileStats inventory: an infohash can have retry/terminal state without having usable FileStats.
+**Status: stable v1.4.18 release published on 2026-12-10; installed on reference MINI-Ubuntu and controlled production trial run passed. The timer remains intentionally disabled pending separate approval.** The retry state is deliberately separate from the cached FileStats inventory: an infohash can have retry/terminal state without having usable FileStats.
 
 ### Implemented behavior
 
@@ -801,3 +801,26 @@ This follow-up is intentionally **non-blocking for v1.4.15**: the released v1.4.
 - A terminal hash is not queried on the next run and does not occupy a slot needed by a healthy torrent.
 - Source-cache compatibility, state persistence and recovery paths are exercised.
 
+
+
+## Phase 23 — Action-list-order FileStats queue and explicit batch configuration (v1.4.19)
+
+**Status: local implementation and all 75 tests pass on MINI-Ubuntu; GitHub CI, release publication and deployment pending.** This phase supersedes the persistent cursor behavior introduced in Phase 21. The cursor was unnecessary for successful acquisitions and could postpone a retry despite the retry state promising the next run.
+
+### Agreed behavior
+
+1. Remove `filestats_cursor` from runtime state, source-cache serialization, batch selection, diagnostics and tests.
+2. Select up to `[sync].max_torrents_missing_filestats_per_run` eligible entries in their current TorrServer `action=list` order. Do not sort by hash and do not persist a rotating pointer.
+3. A successful acquisition is saved into the source cache and therefore leaves the missing-FileStats queue on the next run. A completed unsuccessful acquisition remains eligible at the start of the next run and is retried immediately. The third completed per-torrent failure remains terminal and is excluded from subsequent batches.
+4. Keep service-wide API/network errors outside the per-torrent attempt count. Cap-deferred entries do not consume verification attempts.
+5. Keep source-cache version 1 and the existing verification state. Ignore the obsolete cursor field when loading v1.4.18 cache files and omit it on the next cache write.
+6. Make the batch size explicit in the shipped and production TOML configuration. Set `max_torrents_missing_filestats_per_run = 75`; keep `0` as unlimited.
+7. Verify Apprise dispatch: the first two unsuccessful windows produce warning notifications; the third produces a critical notification. Preserve the existing fingerprint suppression behavior.
+
+### Regression requirements
+
+- First-batch selection follows action=list order even when infohash lexical order differs.
+- An unsuccessful first candidate is retried in the very next run; after the third failure it no longer blocks the following candidate.
+- Legacy source-cache v1 files containing a cursor load without using it, and the next saved cache contains no cursor.
+- The example configuration is explicit and the loader fallback is also 75.
+- Apprise is called for verification attempts 1, 2 and 3 with warning, warning and critical tags respectively.

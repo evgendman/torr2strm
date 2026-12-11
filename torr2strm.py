@@ -37,7 +37,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass, replace
 from typing import Any
 
-VERSION = "1.4.18"
+VERSION = "1.4.19"
 KODI_COMPONENT_MAX_BYTES = 255
 MANIFEST_VERSION = 5
 NFO_FORMAT_VERSION = 3
@@ -1769,7 +1769,6 @@ def _empty_source_cache(torrserver_url: str) -> dict[str, Any]:
         "torrserver_url": torrserver_url,
         "torrents": {},
         "projection_signature": None,
-        "filestats_cursor": None,
         "filestats_verification": {},
     }
 
@@ -1790,6 +1789,19 @@ def load_source_cache(path: Path, torrserver_url: str) -> dict[str, Any]:
     if data.get("torrserver_url") != torrserver_url:
         LOG.warning("SOURCE_CACHE_SERVER_MISMATCH path=%s cached=%r current=%r; rebuilding from TorrServer", path, data.get("torrserver_url"), torrserver_url)
         return _empty_source_cache(torrserver_url)
+    # v1.4.18 persisted a rotating cursor. It is no longer used; remove the
+    # obsolete field immediately, including when a later run can take FAST_PATH.
+    if "filestats_cursor" in data:
+        data.pop("filestats_cursor", None)
+        try:
+            atomic_write_text(
+                path,
+                json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+                mode=0o600,
+            )
+            LOG.info("SOURCE_CACHE_LEGACY_FIELD_REMOVED path=%s field=filestats_cursor", path)
+        except OSError:
+            LOG.exception("SOURCE_CACHE_LEGACY_FIELD_REMOVE_FAILED path=%s", path)
     torrents = data.get("torrents")
     if not isinstance(torrents, dict):
         LOG.warning("SOURCE_CACHE_UNUSABLE path=%s reason=invalid_torrents_map; rebuilding from TorrServer", path)
@@ -1797,12 +1809,6 @@ def load_source_cache(path: Path, torrserver_url: str) -> dict[str, Any]:
     projection_signature = data.get("projection_signature")
     if not isinstance(projection_signature, str):
         projection_signature = None
-
-    filestats_cursor = data.get("filestats_cursor")
-    if not isinstance(filestats_cursor, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", filestats_cursor.strip()):
-        filestats_cursor = None
-    else:
-        filestats_cursor = filestats_cursor.strip().lower()
 
     filestats_verification: dict[str, dict[str, Any]] = {}
     raw_verification = data.get("filestats_verification")
@@ -1831,7 +1837,6 @@ def load_source_cache(path: Path, torrserver_url: str) -> dict[str, Any]:
         "torrserver_url": torrserver_url,
         "torrents": torrents,
         "projection_signature": projection_signature,
-        "filestats_cursor": filestats_cursor,
         "filestats_verification": filestats_verification,
     }
 
@@ -2992,7 +2997,6 @@ class OutputRunner:
                 except OSError:
                     break
                 parent = parent.parent
-
     def run(
         self,
         snapshots: dict[str, TorrentSnapshot],
@@ -3092,7 +3096,6 @@ class SyncCoordinator:
         self.source_cache_records: dict[str, Any] = {}
         self.source_projection_signature: str | None = None
         self.source_inventory_hashes: set[str] = set()
-        self.filestats_cursor: str | None = None
         self.filestats_verification: dict[str, dict[str, Any]] = {}
         self.source_stats: dict[str, int] = {}
         self.outputs: list[OutputRunner] = []
@@ -3204,28 +3207,18 @@ class SyncCoordinator:
             else:
                 missing_inventory.append((item, h))
 
-        ordered_missing = sorted(missing_inventory, key=lambda pair: pair[1])
-        max_missing = int(self.cfg["sync"].get("max_torrents_missing_filestats_per_run", 50))
+        # Keep TorrServer action=list order. Successful acquisition stores FileStats
+        # in the local cache, so the torrent naturally leaves this queue next run.
+        # Failed acquisitions remain at the front and are retried next run; after
+        # the third completed failure they become terminal and stop consuming slots.
+        ordered_missing = missing_inventory
+        max_missing = int(self.cfg["sync"].get("max_torrents_missing_filestats_per_run", 75))
         if max_missing < 0:
             raise ValueError("[sync].max_torrents_missing_filestats_per_run must be >= 0")
 
-        selected_missing = ordered_missing
-        if max_missing and len(ordered_missing) > max_missing:
-            # Start after the last selected hash, even if it succeeded and
-            # has therefore left the missing queue. This also prevents a stream
-            # of newly added lower hashes from repeatedly jumping to the front.
-            cursor_index = next(
-                (i for i, (_, h) in enumerate(ordered_missing) if h > (self.filestats_cursor or "")),
-                None,
-            )
-            start_index = 0 if cursor_index is None else cursor_index
-            rotated = ordered_missing[start_index:] + ordered_missing[:start_index]
-            selected_missing = rotated[:max_missing]
-
+        selected_missing = ordered_missing if max_missing == 0 else ordered_missing[:max_missing]
         selected_missing_hashes = {h for _, h in selected_missing}
         skipped_missing_hashes = {h for _, h in ordered_missing if h not in selected_missing_hashes}
-        if selected_missing:
-            self.filestats_cursor = selected_missing[-1][1]
 
         deferred_hashes: set[str] = set(skipped_missing_hashes) | terminal_hashes
         self.source_stats.update({
@@ -3235,9 +3228,9 @@ class SyncCoordinator:
             "terminal_filestats": len(terminal_hashes),
         })
         LOG.info(
-            "FILESTATS_BATCH inventory=%d missing=%d selected=%d deferred_by_cap=%d terminal=%d limit=%d cursor_after=%s",
+            "FILESTATS_BATCH inventory=%d missing=%d selected=%d deferred_by_cap=%d terminal=%d limit=%d order=action_list",
             len(inventory), len(ordered_missing) + len(terminal_hashes), len(selected_missing),
-            len(skipped_missing_hashes), len(terminal_hashes), max_missing, self.filestats_cursor or "-",
+            len(skipped_missing_hashes), len(terminal_hashes), max_missing,
         )
 
         snapshots: list[TorrentSnapshot] = []
@@ -3663,7 +3656,6 @@ class SyncCoordinator:
         cache = load_source_cache(self.source_cache_path, self.client.base_url)
         self.source_cache_records = cache["torrents"]
         self.source_projection_signature = cache.get("projection_signature")
-        self.filestats_cursor = cache.get("filestats_cursor")
         self.filestats_verification = cache.get("filestats_verification", {})
         raw_snapshots, deferred_hashes = self._get_snapshot_list(previous_categories)
         snapshot_map: dict[str, TorrentSnapshot] = {s.hash: s for s in raw_snapshots}
@@ -3779,7 +3771,6 @@ class SyncCoordinator:
                 "torrserver_url": self.client.base_url,
                 "torrents": self.source_cache_records,
                 "projection_signature": projection_signature,
-                "filestats_cursor": self.filestats_cursor,
                 "filestats_verification": self.filestats_verification,
             }
             try:
@@ -3876,7 +3867,7 @@ def load_config(path: Path) -> dict[str, Any]:
     source_cache_path = str(sync.get("source_cache_path", "/var/lib/torr2strm/source_cache.json")).strip()
     if not source_cache_path:
         raise ValueError("[sync].source_cache_path must not be empty")
-    max_missing_filestats = int(sync.get("max_torrents_missing_filestats_per_run", 50))
+    max_missing_filestats = int(sync.get("max_torrents_missing_filestats_per_run", 75))
     if max_missing_filestats < 0:
         raise ValueError("[sync].max_torrents_missing_filestats_per_run must be >= 0")
     if notify_enabled:

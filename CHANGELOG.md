@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.4.19
+
+- Remove the persistent FileStats cursor. Each run selects the first eligible torrents in the current TorrServer `action=list` order.
+- Successful FileStats acquisition naturally advances the queue because validated FileStats are saved locally and that hash is no longer missing on the next run. An unsuccessful completed verification is retried in the next run; after three failures it becomes terminal and no longer consumes a slot.
+- Continue reading v1.4.18 source caches, ignore the obsolete `filestats_cursor` field, and stop writing it. Cache version 1, cached FileStats inventories, and the per-hash three-attempt verification state are retained.
+- Make `[sync].max_torrents_missing_filestats_per_run` explicit in the shipped configuration and set its default/example/production value to 75; zero still disables the cap.
+- Add an end-to-end Apprise dispatch regression proving attempt 1 and 2 go to the warning tag and attempt 3 goes to the critical tag.
+
 ## 1.4.18
 
 - Replace the withdrawn v1.4.17 whole-inventory rotating batch with a cap that applies only to torrents whose valid FileStats are absent from both the current `action=list` item and the local source cache.
@@ -9,7 +17,7 @@
 - Terminal hashes are not queried automatically and do not consume missing-FileStats slots. Existing managed output is preserved while a terminal hash remains in the full TorrServer inventory; a confirmed source disappearance still cleans it up.
 - Keep manifest schema v5 and NFO format v3 unchanged. The source-cache v1 format gains optional backward-compatible cursor and verification-state fields; existing v1.4.16 cache files remain usable without rebuilding the FileStats inventory.
 - Develop from the v1.4.16 source tag. The previously published v1.4.17 release is withdrawn from recommended deployment and retained only for traceability.
-- Published as a stable GitHub Release on 2026-12-10. GitHub Actions passed compilation and all 73 tests; the official archive passed its published SHA256SUMS check and all 73 tests on reference MINI-Ubuntu (Python 3.14.4). Host installation/acceptance is pending.
+- Published as a stable GitHub Release on 2026-12-10; official archive checksum and all 73 tests passed on reference MINI-Ubuntu (Python 3.14.4). The host was subsequently upgraded, and its controlled v1.4.18 trial sync completed successfully.
 
 ## 1.4.17
 
