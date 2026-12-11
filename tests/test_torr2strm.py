@@ -997,7 +997,8 @@ def test_second_run_reuses_nfo_across_both_outputs():
         client.ffprobe_calls.clear()
         assert run(c, client) == 0
         assert client.ffprobe_calls == []
-        assert {p.relative_to(jr): p.read_bytes() for p in jr.rglob("*.nfo")} == jelly_before\n        assert {p.relative_to(kr): p.read_bytes() for p in kr.rglob("*.nfo")} == kodi_before
+        assert {p.relative_to(jr): p.read_bytes() for p in jr.rglob("*.nfo")} == jelly_before
+        assert {p.relative_to(kr): p.read_bytes() for p in kr.rglob("*.nfo")} == kodi_before
         # Both output trees preserve byte-identical NFO files across a no-op resync.
 
 
@@ -1996,7 +1997,8 @@ def test_preserved_version_only_tvshow_nfo_hash_allows_fast_path():
                 assert coordinator.run() == 0
             finally:
                 logger.removeHandler(handler)
-                logger.setLevel(previous_level)\n            assert "FAST_PATH inventory=1" in stream.getvalue()
+                logger.setLevel(previous_level)
+            assert "FAST_PATH inventory=1" in stream.getvalue()
 
 
 def test_intentional_nfo_format_version_bump_rewrites_sidecars():
