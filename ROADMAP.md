@@ -700,7 +700,7 @@ This follow-up is intentionally **non-blocking for v1.4.15**: the released v1.4.
 
 ## Phase 20 — Reduce redundant TorrServer detail requests and cache immutable FileStats (v1.4.16)
 
-**Status: implementation, automated CI, and reference-host copy-based acceptance completed; official publication and production installation pending.** This phase responds to the 2026-10-29 reference-host run, which processed 635 torrents in 311.28 seconds, and the five-minute service cadence. The goal is to prevent a growing library of unchanged torrents from spending most of each synchronization interval on repeated detail retrieval.
+**Status: implemented in v1.4.16, published on 2026-10-30, and carried forward into v1.4.18/v1.4.19.** The copy-based integrity acceptance and cache warm-up were completed during Phase 20; the same implementation is now installed and exercised by successful production runs on reference MINI-Ubuntu under v1.4.19. This phase responds to the 2026-10-29 reference-host run, which processed 635 torrents in 311.28 seconds, and the five-minute service cadence. The goal is to prevent a growing library of unchanged torrents from spending most of each synchronization interval on repeated detail retrieval.
 
 ### Problem and code findings
 
@@ -752,7 +752,7 @@ This follow-up is intentionally **non-blocking for v1.4.15**: the released v1.4.
 - [x] A copy of the existing production output trees was reconciled with no STRM/NFO content, path, mtime, or permission changes. Only the two manifests received the expected integrity-hash additions; the next run entered `FAST_PATH=true`.
 - [x] Self-repair was exercised by deleting a managed STRM and modifying a shared tvshow.nfo; full reconciliation repaired both, and the next run returned to the fast path.
 - [x] Source-disappearance cleanup and opt-in Jellyfin reverse deletion remain covered by passing regression tests (`test_source_cache_prunes_only_after_confirmed_inventory_disappearance`, `test_jellyfin_reverse_delete_is_authoritative_and_kodi_is_skipped`).
-- [ ] Publish v1.4.16 and install it on reference MINI-Ubuntu; verify the installed version, first production sync and persistent cache before restarting the enabled timer.
+- [x] Publish v1.4.16 on 2026-10-30. Its FileStats cache implementation was subsequently deployed and its production behavior verified as part of the stable v1.4.19 installation and three successful production runs; no standalone deployment of the superseded v1.4.16 package was needed.
 
 
 
@@ -760,7 +760,7 @@ This follow-up is intentionally **non-blocking for v1.4.15**: the released v1.4.
 
 ## Phase 21 — Limit only torrents that still need FileStats acquisition (v1.4.18)
 
-**Status: stable v1.4.18 release published on 2026-12-10; installed on reference MINI-Ubuntu and controlled production trial run passed. The timer remains intentionally disabled pending separate approval.** The branch was created directly from tag `v1.4.16` (commit `1a127cc96a4916d843c2dbae2ff9447a1ce3c03d`). This corrects the withdrawn v1.4.17 implementation, which limited the complete inventory.
+**Status: stable v1.4.18 release published on 2026-12-10 and superseded operationally by v1.4.19.** The missing-FileStats-only cap is retained in v1.4.19; its persistent cursor policy is deliberately superseded by Phase 23. The timer is now enabled and active on reference MINI-Ubuntu after separate approval and two successful scheduled v1.4.19 runs. The branch was created directly from tag `v1.4.16` (commit `1a127cc96a4916d843c2dbae2ff9447a1ce3c03d`). This corrects the withdrawn v1.4.17 implementation, which limited the complete inventory.
 
 ### Implemented behavior
 
@@ -781,7 +781,7 @@ This follow-up is intentionally **non-blocking for v1.4.15**: the released v1.4.
 
 ## Phase 22 — Bounded retries and terminal failure for unavailable FileStats (v1.4.18)
 
-**Status: stable v1.4.18 release published on 2026-12-10; installed on reference MINI-Ubuntu and controlled production trial run passed. The timer remains intentionally disabled pending separate approval.** The retry state is deliberately separate from the cached FileStats inventory: an infohash can have retry/terminal state without having usable FileStats.
+**Status: implemented and released in v1.4.18, retained in v1.4.19, and deployed on reference MINI-Ubuntu.** The normal production runs did not encounter a per-torrent FileStats failure; retry-wait, terminal exclusion, and notification escalation are covered by regression tests. The timer is enabled and active. The retry state is deliberately separate from the cached FileStats inventory: an infohash can have retry/terminal state without having usable FileStats.
 
 ### Implemented behavior
 
@@ -805,7 +805,7 @@ This follow-up is intentionally **non-blocking for v1.4.15**: the released v1.4.
 
 ## Phase 23 — Action-list-order FileStats queue and explicit batch configuration (v1.4.19)
 
-**Status: local implementation and all 75 tests pass on MINI-Ubuntu; GitHub CI, release publication and deployment pending.** This phase supersedes the persistent cursor behavior introduced in Phase 21. The cursor was unnecessary for successful acquisitions and could postpone a retry despite the retry state promising the next run.
+**Status: complete. Stable v1.4.19 was published on 2026-12-11, installed on reference MINI-Ubuntu, and accepted in one controlled production run plus two timer-triggered runs.** PR CI, main CI, and the release workflow passed. The 75-test suite and compilation passed on the reference host before installation. This phase supersedes the persistent cursor behavior introduced in Phase 21. The cursor was unnecessary for successful acquisitions and could postpone a retry despite the retry state promising the next run.
 
 ### Agreed behavior
 
@@ -824,3 +824,14 @@ This follow-up is intentionally **non-blocking for v1.4.15**: the released v1.4.
 - Legacy source-cache v1 files containing a cursor load without using it, and the next saved cache contains no cursor.
 - The example configuration is explicit and the loader fallback is also 75.
 - Apprise is called for verification attempts 1, 2 and 3 with warning, warning and critical tags respectively.
+
+### Phase 23 reference-host acceptance — 2026-12-11
+
+- [x] Official v1.4.19 archive checksum, compilation and all 75 tests verified before installation. GitHub PR CI, main CI and release workflow passed; stable tag/release v1.4.19 published.
+- [x] Installed version verified as 1.4.19. The production config explicitly set max_torrents_missing_filestats_per_run = 75. Existing FileStats cache, both output roots and manifests were preserved during installation; the legacy filestats_cursor field was removed when the new code first loaded the source cache.
+- [x] Controlled dry run completed in 184.88 seconds. It saw 3669 inventory entries, selected all 75 available slots for missing FileStats, and deferred 763 entries by cap. All 75 selected acquisitions returned METADATA_READY; no per-torrent verification failure was recorded.
+- [x] First ordinary production run completed successfully in 179.05 seconds. The 75 selected acquisitions succeeded; both output manifests and source cache were updated.
+- [x] Timer enabled and first automatic run completed successfully (11:57:19–12:00:53 +05; application elapsed 213.60 seconds). A further scheduled run started at 12:02:27 and completed at 12:05:41 +05 (193.83 seconds). Both selected 75 missing-FileStats items, all 75 reached METADATA_READY, both manifests and the source cache were updated, and systemd reported Result=success / ExecMainStatus=0.
+- [x] After the second timer run, torr2strm.timer remained enabled/active and torr2strm.service was inactive/dead with Result=success. Its next monotonic timer trigger was correctly scheduled after service completion.
+- [x] The same five no-playable-video QUALITY_SKIP records appeared in each real run. These are deterministic media-inventory skips, not FileStats acquisition failures; no retry-wait, per-torrent deferred error, or terminal FileStats verification was observed in these runs.
+- [x] Manifest schema v5, NFO format v3 and source-cache v1 were preserved. No clean rebuild, output-root deletion or schema migration was required.
