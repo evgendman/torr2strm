@@ -26,7 +26,7 @@ top-level FileStats → infohash-keyed cached FileStats → action=get/metadata-
         ↓
 category only from current TorrServer category field (unknown → _uncategorized)
         ↓
-read ffprobe / structured metadata / title already present in TorrServer data
+read embedded dimensions / structured resolution / title and file-path markers already present in TorrServer data
         ↓
 if usable embedded video dimensions exist, classify from dimensions; otherwise a clear 4K/2160p title marker may select 4K
         ↓
@@ -44,10 +44,11 @@ Category comes only from TorrServer's top-level category field. Supported movie/
 Usable video dimensions already embedded in TorrServer metadata have priority:
 - A maximum video dimension of at least 3840 pixels selects `4K`.
 - Usable lower dimensions select `1080p`, even if the title contains a 4K marker.
-- Only if usable dimensions are missing, invalid, or absent from the payload, a clear standalone `4K` or `2160p` token in the TorrServer release title may select `4K`.
-- Without either usable dimensions or those explicit title markers, the root defaults to `1080p`.
+- If usable dimensions are missing or invalid, a recognized structured quality/resolution value describing the release selects the root.
+- If structured resolution is unavailable, a clear standalone `4K` or `2160p` token in the TorrServer release title may select `4K`; an explicit marker in a file path is the next fallback.
+- Without higher-priority evidence, the root defaults to `1080p`.
 
-Structured quality fields affect the display label but do not independently select the root. Cached NFOs preserve exact-file streamdetails only; they cannot determine category, root, or display label. The importer never calls JacRed, Prowlarr, other external sources, TorrServer `/ffp/`, or local ffprobe.
+Recognized structured quality/resolution fields that describe the release are the second source of quality-root evidence, after usable video dimensions embedded in TorrServer metadata and before title/path markers. Cached NFOs preserve exact-file streamdetails only; they cannot determine category, root, or display label. The service never calls JacRed, Prowlarr, other external sources, TorrServer `/ffp/`, or local ffprobe.
 
 Display-label priority:
 1. ffprobe JSON already included in TorrServer metadata.
