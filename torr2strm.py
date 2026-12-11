@@ -997,7 +997,8 @@ def _put_provider_id(result: dict[str, str], provider: Any, value: Any) -> None:
         for item in value:
             _put_provider_id(result, provider, item)
         return
-    text = str(value).strip()\n    if kind == "imdb" and not re.fullmatch(r"tt\d+", text, re.IGNORECASE):
+    text = str(value).strip()
+    if kind == "imdb" and not re.fullmatch(r"tt\d+", text, re.IGNORECASE):
         return
     if kind in {"tmdb", "tvdb", "tvmaze", "trakt", "kinopoisk", "mal", "anidb", "anilist", "douban"} and not re.fullmatch(r"[0-9A-Za-z._-]+", text):
         return
@@ -1996,7 +1997,8 @@ class MediaInfoResolver:
             probes[primary.file_id] = payload
             sources[primary.file_id] = source
         for file in required:
-            if file.file_id in cached or file.file_id in probes:\n                continue
+            if file.file_id in cached or file.file_id in probes:
+                continue
             sources[file.file_id] = "unavailable"
 
         for source, label in evidence:
