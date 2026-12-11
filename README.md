@@ -5,9 +5,10 @@
 
 TorrServer -> multiple materialized STRM/NFO trees.
 
-Development plan: [ROADMAP.md](ROADMAP.md).
+Development plan: [ROADMAP.md](ROADMAP.md).  
+Release preparation and automated publication: [docs/releasing.md](docs/releasing.md).
 
-**Release status:** v1.4.19 is the current development candidate based on v1.4.18. The local MINI-Ubuntu environment passed compilation and all 75 tests; GitHub CI, release publication and production installation are pending. This release removes the persistent FileStats cursor, explicitly sets the missing-FileStats batch limit to 75, and adds direct Apprise delivery coverage for all three verification failures. See [CHANGELOG.md](CHANGELOG.md) and [ROADMAP.md](ROADMAP.md).
+**Release status:** `v1.4.19` is the current stable release. The official [GitHub Release](https://github.com/evgendman/torr2strm/releases/tag/v1.4.19) and `v1.4.19` tag were published on 2026-12-11 at commit `65966aea60c6633824ed0d5635fd1b1d09a15e1e`. The release workflow passed source/version validation, compilation, all 75 tests, archive creation and checksum publication. It is installed on reference MINI-Ubuntu; the first production sync and two timer-triggered runs completed successfully. The timer is enabled and active. This release removes the persistent FileStats cursor, sets the missing-FileStats batch limit to 75, and verifies Apprise warning/warning/critical delivery for all three failed verification attempts. See [CHANGELOG.md](CHANGELOG.md), [ROADMAP.md](ROADMAP.md), [current deployment state](project/CURRENT_STATE.md), and the [release procedure](docs/releasing.md).
 
 TorrServer is the sole source of truth. The service reads its category, metadata and FileStats, then materializes independent Jellyfin and Kodi/Elementum output trees. A persistent cache stores only immutable FileStats inventory; mutable title/category/custom metadata continue to come from the current TorrServer list. All torrents with valid FileStats in the current list or local cache are processed without a count limit. `[sync].max_torrents_missing_filestats_per_run` (default 75; `0` disables the cap) applies only to hashes missing valid FileStats from both sources. The service selects the first eligible torrents in current TorrServer `action=list` order. Successfully acquired FileStats are cached and automatically advance the queue; failed torrents are retried in the next run, with terminal exclusion after three completed unsuccessful verification windows. Service-wide network/API errors do not consume attempts. No external metadata provider is queried.
 
@@ -147,9 +148,8 @@ Main sections:
 
 - `[torrserver]`: TorrServer base URL and API/metadata timeouts.
 - `[outputs.jellyfin]` and `[outputs.kodi]`: output roots, independent manifests and enable flags. Only Jellyfin can enable reverse deletion.
-- `[sync]`: eligible video extensions and the fallback season for TV files whose season cannot be inferred.
-- Legacy `[quality]` timeout/retry settings and old `[jacred]` sections are ignored in v1.4.7; they may be removed from the config file.
-- No external indexer/provider configuration exists in v1.4.7. Older `[jacred]` sections are ignored and may be removed from `/etc/torr2strm/config.toml`.
+- `[sync]`: the immutable FileStats source-cache path, the per-run cap for torrents missing valid FileStats (default `75`, with `0` meaning unlimited), eligible video extensions, and the fallback season for TV files whose season cannot be inferred.
+- Legacy `[quality]` and `[jacred]` tables are ignored as unknown configuration. Current v1.4.19 does not query JacRed, Prowlarr, TorrServer `/ffp/`, or any other external metadata source.
 - `[logging]`: log verbosity.
 
 Command-line parameters (there are no external-source override flags):
