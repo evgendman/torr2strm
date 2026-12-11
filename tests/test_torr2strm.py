@@ -438,8 +438,8 @@ def test_only_missing_file_stats_consume_slots_not_cache_or_action_list_file_sta
         base = Path(td)
         cached_hash = "1" * 40
         listed_hash = "2" * 40
-        missing_one_hash = "3" * 40
-        missing_two_hash = "4" * 40
+        missing_one_hash = "f" * 40
+        missing_two_hash = "0" * 40
         cached_item = torrent(h=cached_hash, title="Cached inventory film", data={"tmdbId": 1})
         listed_item = torrent(h=listed_hash, title="List FileStats film", data={"tmdbId": 2})
         missing_one = torrent(h=missing_one_hash, title="First DB-only film", data={"tmdbId": 3})
@@ -481,9 +481,8 @@ def test_only_missing_file_stats_consume_slots_not_cache_or_action_list_file_sta
             assert missing_two_hash not in manifest["torrents"]
 
         # The selected hash is now cached and no longer in the missing queue.
-        # A newly arrived lower hash must not move selection back to the front
-        # and starve an older still-pending hash that sorts after the cursor.
-        lower_new_hash = "0" * 40
+        # Selection follows the current action=list order, not lexical hash order.
+        lower_new_hash = "9" * 40
         client.torrents[lower_new_hash] = torrent(
             h=lower_new_hash, title="New lower-hash DB-only film", data={"tmdbId": 99},
         )
@@ -496,10 +495,11 @@ def test_only_missing_file_stats_consume_slots_not_cache_or_action_list_file_sta
         assert lower_new_hash not in cache["torrents"]
 
 
-def test_file_stats_missing_queue_cursor_rotates_across_still_unavailable_hashes():
+def test_file_stats_missing_queue_retries_first_candidate_next_run_until_terminal():
     with tempfile.TemporaryDirectory() as td:
         base = Path(td)
-        hashes = ["a" * 40, "b" * 40, "c" * 40]
+        # Lexical hash order deliberately differs from TorrServer action=list order.
+        hashes = ["b" * 40, "a" * 40, "c" * 40]
         items = []
         for index, h in enumerate(hashes):
             item = torrent(h=h, title=f"Unavailable film {index}", data={})
@@ -515,14 +515,25 @@ def test_file_stats_missing_queue_cursor_rotates_across_still_unavailable_hashes
         config = cfg(base / "jelly", base / "kodi")
         config["sync"]["max_torrents_missing_filestats_per_run"] = 1
 
-        attempted_hashes = []
-        for _ in range(3):
+        for expected_attempt in (1, 2, 3):
             coordinator = SyncCoordinator(config, client, dry_run=False)
             assert coordinator.run() == 0
-            attempted_hashes.append(client.get_calls[-2])
+            # The first item in action=list is retried in the immediately next run.
+            assert client.get_calls[-2:] == [hashes[0], hashes[0]]
+            cache = json.loads(Path(config["sync"]["source_cache_path"]).read_text(encoding="utf-8"))
+            state = cache["filestats_verification"][hashes[0]]
+            assert state["attempt_count"] == expected_attempt
+            assert state["status"] == ("failed" if expected_attempt == 3 else "retry_wait")
+            assert "filestats_cursor" not in cache
 
-        assert attempted_hashes == hashes
-        assert client.get_calls == [h for torrent_hash in hashes for h in (torrent_hash, torrent_hash)]
+        # After the first item becomes terminal on its third completed failure,
+        # it no longer consumes the only slot; the next action=list item is selected.
+        coordinator = SyncCoordinator(config, client, dry_run=False)
+        assert coordinator.run() == 0
+        assert client.get_calls[-2:] == [hashes[1], hashes[1]]
+        cache = json.loads(Path(config["sync"]["source_cache_path"]).read_text(encoding="utf-8"))
+        assert cache["filestats_verification"][hashes[0]]["status"] == "failed"
+        assert cache["filestats_verification"][hashes[1]]["attempt_count"] == 1
 
 
 def test_file_stats_verification_becomes_terminal_after_three_completed_failures():
@@ -594,14 +605,34 @@ def test_v1_source_cache_without_file_stats_queue_fields_remains_compatible():
             "torrserver_url": "http://127.0.0.1:8092",
             "torrents": {"a" * 40: {"files": [], "files_sha256": "legacy"}},
             "projection_signature": None,
+            "filestats_cursor": "f" * 40,
         }
         path.write_text(json.dumps(legacy), encoding="utf-8")
 
         loaded = torr2strm_module.load_source_cache(path, "http://127.0.0.1:8092")
         assert loaded["torrents"] == legacy["torrents"]
-        assert loaded["filestats_cursor"] is None
+        assert "filestats_cursor" not in loaded
         assert loaded["filestats_verification"] == {}
+        cleaned_on_disk = json.loads(path.read_text(encoding="utf-8"))
+        assert "filestats_cursor" not in cleaned_on_disk
 
+
+
+
+def test_missing_filestats_batch_limit_is_explicit_and_defaults_to_75():
+    example = Path(__file__).resolve().parents[1] / "etc" / "config.toml.example"
+    example_text = example.read_text(encoding="utf-8")
+    assert "max_torrents_missing_filestats_per_run = 75" in example_text
+    assert torr2strm_module.load_config(example)["sync"]["max_torrents_missing_filestats_per_run"] == 75
+
+    # Older user configs may omit this setting; the new fallback must also be 75.
+    with tempfile.TemporaryDirectory() as td:
+        legacy_config = Path(td) / "config.toml"
+        legacy_config.write_text(
+            example_text.replace("max_torrents_missing_filestats_per_run = 75\n", ""),
+            encoding="utf-8",
+        )
+        assert torr2strm_module.load_config(legacy_config)["sync"]["max_torrents_missing_filestats_per_run"] == 75
 
 def test_extract_btih_accepts_magnet():
     h = "064de6b3010e8a7f8df1098b8bab407af0405f86"
@@ -966,8 +997,7 @@ def test_second_run_reuses_nfo_across_both_outputs():
         client.ffprobe_calls.clear()
         assert run(c, client) == 0
         assert client.ffprobe_calls == []
-        assert {p.relative_to(jr): p.read_bytes() for p in jr.rglob("*.nfo")} == jelly_before
-        assert {p.relative_to(kr): p.read_bytes() for p in kr.rglob("*.nfo")} == kodi_before
+        assert {p.relative_to(jr): p.read_bytes() for p in jr.rglob("*.nfo")} == jelly_before        assert {p.relative_to(kr): p.read_bytes() for p in kr.rglob("*.nfo")} == kodi_before
         # Both output trees preserve byte-identical NFO files across a no-op resync.
 
 
@@ -1966,8 +1996,7 @@ def test_preserved_version_only_tvshow_nfo_hash_allows_fast_path():
                 assert coordinator.run() == 0
             finally:
                 logger.removeHandler(handler)
-                logger.setLevel(previous_level)
-            assert "FAST_PATH inventory=1" in stream.getvalue()
+                logger.setLevel(previous_level)            assert "FAST_PATH inventory=1" in stream.getvalue()
 
 
 def test_intentional_nfo_format_version_bump_rewrites_sidecars():
@@ -2320,6 +2349,71 @@ def test_terminal_file_stats_notification_includes_final_reason_and_title():
     assert "FileStats remained absent after metadata load" in body
     assert h not in body
 
+
+
+
+def test_three_file_stats_failures_are_dispatched_to_apprise_warning_warning_critical():
+    class Response:
+        status = 200
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            return False
+
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        config = cfg(base / "jelly", base / "kodi")
+        config["notifications"].update({
+            "enabled": True,
+            "apprise_url": "http://127.0.0.1:8000",
+            "apprise_config_key": "arr-stack",
+            "state_path": str(base / "notifications.json"),
+        })
+        h = "9" * 40
+        title = "Unavailable Release (2026)"
+        coordinator = SyncCoordinator(config, FakeClient([]), dry_run=True)
+
+        logger = logging.getLogger("torr2strm")
+        previous_level = logger.level
+        logger.setLevel(logging.WARNING)
+        payloads = []
+        try:
+            with patch.object(torr2strm_module.urllib.request, "urlopen", return_value=Response()) as urlopen:
+                for attempt, expected_type, expected_tag in (
+                    (1, "warning", "warnings"),
+                    (2, "warning", "warnings"),
+                    (3, "failure", "critical"),
+                ):
+                    capture = NotificationCapture()
+                    logger.addHandler(capture)
+                    try:
+                        terminal = coordinator._record_filestats_failure(
+                            h, title, "FileStats remained absent after metadata load", "metadata_unavailable",
+                        )
+                    finally:
+                        logger.removeHandler(capture)
+
+                    assert terminal is (attempt == 3)
+                    assert len(capture.warnings) == (1 if attempt < 3 else 0)
+                    assert len(capture.errors) == (1 if attempt == 3 else 0)
+
+                    dispatch_run_notifications(config, capture)
+                    assert urlopen.call_count == attempt
+                    payload = json.loads(urlopen.call_args.args[0].data.decode("utf-8"))
+                    payloads.append(payload)
+                    assert payload["type"] == expected_type
+                    assert payload["tag"] == expected_tag
+                    assert title in payload["body"]
+                    if attempt < 3:
+                        assert f"{attempt}/3" in payload["body"]
+                        assert "следующем запуске" in payload["body"]
+                    else:
+                        assert "FileStats не удалось получить после трёх проверок" in payload["body"]
+                        assert "3/3" in payload["body"]
+        finally:
+            logger.setLevel(previous_level)
+
+        assert [p["tag"] for p in payloads] == ["warnings", "warnings", "critical"]
 
 def test_torrserver_title_is_preserved_when_action_get_returns_not_found():
     with tempfile.TemporaryDirectory() as td:
