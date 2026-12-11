@@ -997,7 +997,7 @@ def _put_provider_id(result: dict[str, str], provider: Any, value: Any) -> None:
         for item in value:
             _put_provider_id(result, provider, item)
         return
-    text = str(value).strip()    if kind == "imdb" and not re.fullmatch(r"tt\d+", text, re.IGNORECASE):
+    text = str(value).strip()\n    if kind == "imdb" and not re.fullmatch(r"tt\d+", text, re.IGNORECASE):
         return
     if kind in {"tmdb", "tvdb", "tvmaze", "trakt", "kinopoisk", "mal", "anidb", "anilist", "douban"} and not re.fullmatch(r"[0-9A-Za-z._-]+", text):
         return
@@ -1996,7 +1996,7 @@ class MediaInfoResolver:
             probes[primary.file_id] = payload
             sources[primary.file_id] = source
         for file in required:
-            if file.file_id in cached or file.file_id in probes:                continue
+            if file.file_id in cached or file.file_id in probes:\n                continue
             sources[file.file_id] = "unavailable"
 
         for source, label in evidence:
@@ -3994,7 +3994,8 @@ def _log_value_before(raw: str, name: str, next_name: str) -> str:
 
 def _log_title(raw: str) -> str:
     patterns = (
-        r"\btitle=(.+?)\s+hash=[0-9a-fA-F]{20,}\b",        r"\btitle=(.+?)\s+reason=",
+        r"\btitle=(.+?)\s+hash=[0-9a-fA-F]{20,}\b",
+        r"\btitle=(.+?)\s+reason=",
         r"\btitle=(.+?)\s+error=",
         r"\btitle=(.+?)\s+retry=",
         r"\btitle=(.+?)\s+operation=",
