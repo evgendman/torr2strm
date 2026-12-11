@@ -3,7 +3,7 @@
 Production file: `/etc/torr2strm/config.toml`.
 Example shipped with the repository: [`etc/config.toml.example`](../etc/config.toml.example).
 
-`torr2strm` reads one TOML file at startup. Unknown tables such as a legacy `[jacred]` section are ignored; v1.4.10 has no external-source settings or network lookup flags. Unknown keys do not provide additional features unless the program explicitly reads them.
+`torr2strm` reads one TOML file at startup. Unknown tables such as a legacy `[jacred]` section are ignored; v1.4.19 has no external-source settings or network lookup flags. Unknown keys do not provide additional features unless the program explicitly reads them.
 
 ## Complete parameter map
 
@@ -11,7 +11,7 @@ Example shipped with the repository: [`etc/config.toml.example`](../etc/config.t
 
 | Parameter | Default | Meaning |
 |---|---:|---|
-| `url` | required by configuration loader; example `http://127.0.0.1:8097` | Base URL of TorrServer, without `/torrents`, `/playlist` or `/ffp/...`. Must begin with `http://` or `https://`. |
+| `url` | required by configuration loader; example `http://127.0.0.1:8092` | Base URL of TorrServer, without `/torrents`, `/playlist` or `/ffp/...`. Must begin with `http://` or `https://`. |
 | `timeout_sec` | `20` | General TorrServer request timeout in seconds. |
 | `remove_timeout_sec` | `60` | Timeout budget for source-torrent removal and its confirmation. |
 | `metadata_wait_sec` | `10` | Maximum time allowed to wait for torrent metadata/FileStats to become available. |
@@ -53,7 +53,7 @@ Jellyfin is the authoritative/read-write output. Kodi/Elementum is read-only: de
 
 For Kodi TV, an identified series receives one root-level `tvshow.nfo`; season folders and episode STRMs do not get NFO sidecars. Jellyfin's existing per-item NFO output and Kodi movie NFO behavior are unchanged.
 
-Legacy [quality] timeout/retry keys and [jacred] configuration tables in existing config files are ignored by v1.4.10 and can be removed.
+Legacy `[quality]` timeout/retry keys and `[jacred]` tables are unknown to the v1.4.19 configuration loader and are ignored. They can be removed from older production configuration files; neither table enables an external lookup.
 
 ### [notifications]
 
@@ -93,13 +93,13 @@ python3 /opt/torr2strm/torr2strm.py --config /etc/torr2strm/config.toml --dry-ru
 
 ## ffprobe is optional
 
-v1.4.1 does not make any `/ffp/` requests. The TorrServer ffprobe executable and `/ffp/status` endpoint are not prerequisites for torr2strm. Technical stream details are carried into NFO only when they already exist in a matching release payload or a valid cached NFO; otherwise, the NFO contains identity data only.
+TorrServer's ffprobe executable and `/ffp/status` endpoint are not prerequisites for torr2strm. The service does not run local ffprobe or request `/ffp/`; technical stream details are carried into NFO only when already present in TorrServer metadata or a valid matching cached NFO. Otherwise, the NFO contains identity data only.
 
 ## Minimal example
 
 ```toml
 [torrserver]
-url = "http://127.0.0.1:8097"
+url = "http://127.0.0.1:8092"
 timeout_sec = 20
 remove_timeout_sec = 60
 metadata_wait_sec = 10
