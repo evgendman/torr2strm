@@ -88,10 +88,31 @@ jobs:
           version="$(tr -d '[:space:]' < VERSION)"
           tag="v$version"
           archive="torr2strm-v$version.tar.gz"
-          notes="Corrected FileStats-only batching and bounded three-attempt FileStats verification. Developed from the v1.4.16 source baseline. The previously published v1.4.17 release is withdrawn from recommended deployment."
+          notes_file="release-notes.md"
           test -s "$archive"
           test -s SHA256SUMS
           sha256sum -c SHA256SUMS
+
+          # Keep the GitHub release body tied to the exact version section in
+          # CHANGELOG.md instead of carrying stale, release-specific text here.
+          python - "$version" "$notes_file" <<'PY'
+          from pathlib import Path
+          import re
+          import sys
+
+          version, output = sys.argv[1:]
+          lines = Path("CHANGELOG.md").read_text(encoding="utf-8").splitlines()
+          heading = re.compile(rf"^##\s+v?{re.escape(version)}\s*$")
+          start = next((i for i, line in enumerate(lines) if heading.fullmatch(line)), None)
+          if start is None:
+              raise SystemExit(f"CHANGELOG.md has no exact section for {version}")
+          end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
+          notes = "\n".join(lines[start + 1:end]).strip()
+          if not notes:
+              raise SystemExit(f"CHANGELOG.md section for {version} is empty")
+          Path(output).write_text(notes + "\n", encoding="utf-8")
+          PY
+          test -s "$notes_file"
 
           # Release creation can occasionally return HTTP 5xx after the archive
           # has been built. Retry the exact-tag lookup and create/upload steps.
@@ -106,22 +127,21 @@ jobs:
                 echo "Release $tag exists but its tag is not an ancestor of this workflow commit; refusing to overwrite it." >&2
                 exit 1
               fi
-              # A release created by an earlier attempt may legitimately point
-              # to its initial v1.4.18 publication commit. It is safe to finish
-              # uploading only when every file included in the archive is
-              # byte-for-byte identical between that tag and this run.
+              # Finish an interrupted publication only when every packaged
+              # source file is byte-for-byte identical between the tag and run.
               if ! git diff --quiet "$tag_commit" "$GITHUB_SHA" -- \
                 torr2strm.py VERSION RELEASE_VERSION CHANGELOG.md README.md install.sh \
                 etc systemd tests docs project; then
                 echo "Release $tag does not contain the exact package sources from this run; refusing to overwrite it." >&2
                 exit 1
               fi
-              echo "Release $tag exists with identical package sources; ensuring assets are uploaded."
+              echo "Release $tag exists with identical package sources; syncing notes and ensuring assets are uploaded."
+              gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --notes-file "$notes_file"
               if gh release upload "$tag" "$archive" SHA256SUMS --repo "$GITHUB_REPOSITORY" --clobber; then
                 exit 0
               fi
             else
-              if gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "torr2strm v$version" --notes "$notes" "$archive" SHA256SUMS; then
+              if gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "torr2strm v$version" --notes-file "$notes_file" "$archive" SHA256SUMS; then
                 exit 0
               fi
             fi

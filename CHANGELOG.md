@@ -8,6 +8,8 @@
 - Make `[sync].max_torrents_missing_filestats_per_run` explicit in the shipped configuration and set its default/example/production value to 75; zero still disables the cap.
 - Add an end-to-end Apprise dispatch regression proving attempt 1 and 2 go to the warning tag and attempt 3 goes to the critical tag.
 
+**Release and acceptance:** Published as the stable GitHub Release [`v1.4.19`](https://github.com/evgendman/torr2strm/releases/tag/v1.4.19) on 2026-12-11. The tag points to main commit `65966aea60c6633824ed0d5635fd1b1d09a15e1e`; PR CI, main CI and the release workflow passed. The official archive and `SHA256SUMS` were published. The 75-test suite passed on the reference host before installation. The installed v1.4.19 completed one controlled production run and two timer-triggered runs successfully; the timer is enabled and active. See [`project/CURRENT_STATE.md`](project/CURRENT_STATE.md) for run timings and counters.
+
 ## 1.4.18
 
 - Replace the withdrawn v1.4.17 whole-inventory rotating batch with a cap that applies only to torrents whose valid FileStats are absent from both the current `action=list` item and the local source cache.

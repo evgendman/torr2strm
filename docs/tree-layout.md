@@ -19,7 +19,7 @@ Both use the same top-level category and quality axes:
 
 The category level comes only from TorrServer's `movie`/`tv` category field. Unknown categories remain under `_uncategorized`; anime is deliberately not forced into TV. Title text is never used by itself to guess movie versus TV.
 
-For v1.4.7 candidate acceptance, use a clean rebuild instead of data migration: stop the service/timer and clear only the configured Jellyfin and Kodi generated output roots, including manifests and root markers. Keep TorrServer inventory and the configuration file intact.
+Historical v1.4.7 initial-layout acceptance required a clean rebuild instead of data migration: stop the service/timer and clear only the configured Jellyfin and Kodi generated output roots, including manifests and root markers. This one-time requirement applied to the v1.4.7 tree-layout/NFO-policy transition, not to later in-place updates. For v1.4.19, manifest schema v5 and NFO format v3 remain compatible; preserve both output roots, manifests, TorrServer inventory and the production configuration. See [installation and upgrade](installation.md).
 
 The quality root is selected from usable video dimensions already embedded in TorrServer metadata (maximum dimension `>= 3840` means `4K`; lower dimensions mean `1080p`). Only when those dimensions are unavailable may an explicit `4K` or `2160p` release-title marker select `4K`; otherwise the root defaults to `1080p`. No NFO cache, external provider, local probe, or TorrServer `/ffp/` request can classify the root.
 

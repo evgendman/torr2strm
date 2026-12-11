@@ -589,17 +589,21 @@ The follow-up is complete when the independent Kodi tree groups identified relea
 - [x] Phase 8b — Bound Kodi path components; 36 CI tests passed, including Windows/SMB and UTF-8 length regressions
 - [x] Phase 8c — Mini-PC clean rebuild/path acceptance and scheduled-operation verification: regenerated both output trees, bounded Prestige directory to 255 UTF-8 bytes, passed both path audits, enabled timer, and confirmed first timer-triggered run completed with 98 unchanged entries
 - [x] Phase 8d — Publish the formal `v1.4.7` release/tag (published 2026-10-13; mini-PC acceptance passed 2026-10-14)
-- [x] Phase 9 — Implement expanded quality-root evidence precedence (v1.4.8; CI passed, mini-PC acceptance pending)
+- [x] Phase 9 — Implement expanded quality-root evidence precedence (v1.4.8; CI passed; v1.4.19 production synchronizations completed on reference MINI-Ubuntu using the retained precedence rules)
 - [ ] Phase 10 — Deferred: add backward-compatible orchestration/check/report interface for torr2jellyfin (not part of v1.4.8 by decision)
 - [x] Phase 13 — Make Apprise collision warnings actionable with release titles, affected-file counts and representative source paths (v1.4.10 published and accepted on the mini-PC 2026-10-22; see delivery-verification note below)
 - [x] Phase 14 — Decouple NFO content/schema versioning from the application release version. GitHub regression tests passed; v1.4.12 controlled live sync and the subsequent no-op run passed on the mini-PC on 2026-10-23. NFO format remains v3, and no application-version-only NFO rewrites or no-op metadata churn were observed.
 - [x] Phase 15 — Stabilize canonical Kodi TV series title/year using all available inventory snapshots, without changing movie naming; preserve output for in-inventory torrents with transient quality-resolution failures and distinguish recovery from true source disappearance. GitHub regressions passed in v1.4.12; on 2026-10-23 the mini-PC dry run and live migration confirmed 10 episode STRMs moved to the canonical `Widow's Bay (2026)` path with identical contents, no planned movie-path removals, and a verified Kodi manifest. A second run was idempotent.
 - [x] Phase 16 — Avoid redundant `chmod` on unchanged STRM/NFO files, output roots and manifest directories; preserve modes `0666`/`0777`, add permission-mode regressions, and perform controlled no-op sync/Jellyfin watcher acceptance. CI passed. On 2026-10-23, the second live run reported `created=0 updated=0 unchanged=304 failed=1`; 3,401 filesystem objects showed no path, mode, `mtime`, or `ctime` changes. Jellyfin logs for 12:10–12:39 showed only periodic Webhook notifier completions in the filtered output; the dashboard showed a full-library scan about four hours earlier, lasting about one minute. Accepted for the tested scenarios; periodic Webhook messages do not prove repeated media additions or a full-library scan.
-- [x] Phase 17 — Implemented and published in v1.4.14; installation and first live-run verification completed on reference MINI-Ubuntu on 2026-10-27. The dry run and live sync exited 0; the first live run was idempotent (`created=0 updated=0 unchanged=794 failed=0`). `CATEGORY_FALLBACK` was observed in the dry run. The fully missing-category/prior-manifest branch was not exercised by current live inventory and remains regression-tested; another scheduled no-op run remains pending.
+- [x] Phase 17 — Implemented and published in v1.4.14; installed and accepted on reference MINI-Ubuntu on 2026-10-27. The fully missing-category/prior-manifest branch was not exercised by the available live inventory and remains regression-tested. Subsequent v1.4.19 production runs and two timer-triggered cycles completed successfully; the old note that another scheduled run was pending is superseded.
 - [x] Phase 18 — Implemented in v1.4.13 and carried forward into installed v1.4.14. Apprise warning/critical routing was previously delivery-tested on the reference mini-PC on 2026-10-22; this upgrade preserved the existing notification configuration and state.
 - [x] Phase 19 — Implemented and accepted in v1.4.15 on reference MINI-Ubuntu (2026-10-29). CI passed all 59 tests; the full dry-run and controlled live sync both passed. Live result: `torrents=635 quality_ready=635 quality_unresolved=0 created=0 updated=15 unchanged=1255 failed=0` in 311.28 seconds. The validator confirmed the corrected Black Mirror, Squid Game, and The Witcher season paths in both outputs, with no target `Season 00` paths; Kodi X-Files S03 and The Umbrella Academy S03 episode numbering also passed.
-- [x] Phase 11 — Isolate temporary per-torrent metadata/FileStats failures while preserving existing output trees and synchronizing healthy torrents (v1.4.8; CI passed, mini-PC acceptance pending)
+- [x] Phase 11 — Isolate temporary per-torrent metadata/FileStats failures while preserving existing output trees and synchronizing healthy torrents (implemented in v1.4.8 and carried through v1.4.19; CI/regression coverage passed and production synchronization accepted. Fault injection of a real production per-torrent failure was not part of the v1.4.19 live acceptance.)
 - [x] Phase 12 — Resolve Jellyfin STRM filename collisions without redesigning its directory tree (v1.4.9 implementation, CI and mini-PC acceptance completed 2026-10-22)
+- [x] Phase 20 — Cache immutable FileStats and reduce repeat TorrServer detail requests (implemented in v1.4.16; published; deployed and production-verified as part of v1.4.19).
+- [x] Phase 21 — Limit only torrents missing valid FileStats (v1.4.18; preserved in v1.4.19, with the rotating cursor policy subsequently superseded by Phase 23).
+- [x] Phase 22 — Bounded three-attempt FileStats verification and terminal exclusion (v1.4.18; retained and regression-tested in v1.4.19).
+- [x] Phase 23 — Action-list-order missing-FileStats queue, explicit batch limit 75, legacy cursor removal, and Apprise warning/warning/critical dispatch coverage (v1.4.19; stable release, production deployment and two timer-triggered runs accepted 2026-12-11).
 
 The v1.4.9 release is published and the collision fix is accepted on the reference mini-PC. v1.4.10 is also installed and was accepted on 2026-10-22. At that acceptance point, the live sync completed (`torrents=153 quality_ready=152 quality_unresolved=1 created=0 updated=154 unchanged=150 failed=1`); the one skipped item was the known Blu-ray ISO with no video files. The follow-up dry run reported `created=0 updated=0 unchanged=304 failed=1`, with no unresolved STRM collision, and the timer-triggered service run succeeded. On 2026-10-23, a later no-op run reported `torrents=153 quality_ready=152 quality_unresolved=1 created=0 updated=0 unchanged=304 failed=1`. Despite no STRM/NFO content updates (`mtime` remained older), sampled existing series/season directories and NFO files showed `ctime` changes clustered around that run, consistent with redundant `chmod` calls. Release v1.4.11 is published. GitHub Actions passed compilation and the full test suite, including regressions for Phases 14–16. v1.4.11 was superseded without live use by the accepted v1.4.12 correction on 2026-10-23. Current deployment and timer state are recorded in `project/CURRENT_STATE.md`. The service's configured TorrServer API is `127.0.0.1:8092`; a separate process also listens on 8097. Phase 12 preserves the existing Jellyfin directory-building behavior and changes only filenames when destination paths collide. Phase 10 remains intentionally deferred and is not a dependency of standalone torr2strm. Existing CLI, TOML configuration semantics, systemd oneshot service and timer remain available.
 
@@ -700,7 +704,7 @@ This follow-up is intentionally **non-blocking for v1.4.15**: the released v1.4.
 
 ## Phase 20 — Reduce redundant TorrServer detail requests and cache immutable FileStats (v1.4.16)
 
-**Status: implementation, automated CI, and reference-host copy-based acceptance completed; official publication and production installation pending.** This phase responds to the 2026-10-29 reference-host run, which processed 635 torrents in 311.28 seconds, and the five-minute service cadence. The goal is to prevent a growing library of unchanged torrents from spending most of each synchronization interval on repeated detail retrieval.
+**Status: implemented in v1.4.16, published on 2026-10-30, and carried forward into v1.4.18/v1.4.19.** The copy-based integrity acceptance and cache warm-up were completed during Phase 20; the same implementation is now installed and exercised by successful production runs on reference MINI-Ubuntu under v1.4.19. This phase responds to the 2026-10-29 reference-host run, which processed 635 torrents in 311.28 seconds, and the five-minute service cadence. The goal is to prevent a growing library of unchanged torrents from spending most of each synchronization interval on repeated detail retrieval.
 
 ### Problem and code findings
 
@@ -752,7 +756,7 @@ This follow-up is intentionally **non-blocking for v1.4.15**: the released v1.4.
 - [x] A copy of the existing production output trees was reconciled with no STRM/NFO content, path, mtime, or permission changes. Only the two manifests received the expected integrity-hash additions; the next run entered `FAST_PATH=true`.
 - [x] Self-repair was exercised by deleting a managed STRM and modifying a shared tvshow.nfo; full reconciliation repaired both, and the next run returned to the fast path.
 - [x] Source-disappearance cleanup and opt-in Jellyfin reverse deletion remain covered by passing regression tests (`test_source_cache_prunes_only_after_confirmed_inventory_disappearance`, `test_jellyfin_reverse_delete_is_authoritative_and_kodi_is_skipped`).
-- [ ] Publish v1.4.16 and install it on reference MINI-Ubuntu; verify the installed version, first production sync and persistent cache before restarting the enabled timer.
+- [x] Publish v1.4.16 on 2026-10-30. Its FileStats cache implementation was subsequently deployed and its production behavior verified as part of the stable v1.4.19 installation and three successful production runs; no standalone deployment of the superseded v1.4.16 package was needed.
 
 
 
@@ -760,7 +764,7 @@ This follow-up is intentionally **non-blocking for v1.4.15**: the released v1.4.
 
 ## Phase 21 — Limit only torrents that still need FileStats acquisition (v1.4.18)
 
-**Status: stable v1.4.18 release published on 2026-12-10; installed on reference MINI-Ubuntu and controlled production trial run passed. The timer remains intentionally disabled pending separate approval.** The branch was created directly from tag `v1.4.16` (commit `1a127cc96a4916d843c2dbae2ff9447a1ce3c03d`). This corrects the withdrawn v1.4.17 implementation, which limited the complete inventory.
+**Status: stable v1.4.18 release published on 2026-12-10 and superseded operationally by v1.4.19.** The missing-FileStats-only cap is retained in v1.4.19; its persistent cursor policy is deliberately superseded by Phase 23. The timer is now enabled and active on reference MINI-Ubuntu after separate approval and two successful scheduled v1.4.19 runs. The branch was created directly from tag `v1.4.16` (commit `1a127cc96a4916d843c2dbae2ff9447a1ce3c03d`). This corrects the withdrawn v1.4.17 implementation, which limited the complete inventory.
 
 ### Implemented behavior
 
@@ -781,7 +785,7 @@ This follow-up is intentionally **non-blocking for v1.4.15**: the released v1.4.
 
 ## Phase 22 — Bounded retries and terminal failure for unavailable FileStats (v1.4.18)
 
-**Status: stable v1.4.18 release published on 2026-12-10; installed on reference MINI-Ubuntu and controlled production trial run passed. The timer remains intentionally disabled pending separate approval.** The retry state is deliberately separate from the cached FileStats inventory: an infohash can have retry/terminal state without having usable FileStats.
+**Status: implemented and released in v1.4.18, retained in v1.4.19, and deployed on reference MINI-Ubuntu.** The normal production runs did not encounter a per-torrent FileStats failure; retry-wait, terminal exclusion, and notification escalation are covered by regression tests. The timer is enabled and active. The retry state is deliberately separate from the cached FileStats inventory: an infohash can have retry/terminal state without having usable FileStats.
 
 ### Implemented behavior
 
@@ -805,7 +809,7 @@ This follow-up is intentionally **non-blocking for v1.4.15**: the released v1.4.
 
 ## Phase 23 — Action-list-order FileStats queue and explicit batch configuration (v1.4.19)
 
-**Status: local implementation and all 75 tests pass on MINI-Ubuntu; GitHub CI, release publication and deployment pending.** This phase supersedes the persistent cursor behavior introduced in Phase 21. The cursor was unnecessary for successful acquisitions and could postpone a retry despite the retry state promising the next run.
+**Status: complete. Stable v1.4.19 was published on 2026-12-11, installed on reference MINI-Ubuntu, and accepted in one controlled production run plus two timer-triggered runs.** PR CI, main CI, and the release workflow passed. The 75-test suite and compilation passed on the reference host before installation. This phase supersedes the persistent cursor behavior introduced in Phase 21. The cursor was unnecessary for successful acquisitions and could postpone a retry despite the retry state promising the next run.
 
 ### Agreed behavior
 
@@ -824,3 +828,14 @@ This follow-up is intentionally **non-blocking for v1.4.15**: the released v1.4.
 - Legacy source-cache v1 files containing a cursor load without using it, and the next saved cache contains no cursor.
 - The example configuration is explicit and the loader fallback is also 75.
 - Apprise is called for verification attempts 1, 2 and 3 with warning, warning and critical tags respectively.
+
+### Phase 23 reference-host acceptance — 2026-12-11
+
+- [x] Official v1.4.19 archive checksum, compilation and all 75 tests verified before installation. GitHub PR CI, main CI and release workflow passed; stable tag/release v1.4.19 published.
+- [x] Installed version verified as 1.4.19. The production config explicitly set max_torrents_missing_filestats_per_run = 75. Existing FileStats cache, both output roots and manifests were preserved during installation; the legacy filestats_cursor field was removed when the new code first loaded the source cache.
+- [x] Controlled dry run completed in 184.88 seconds. It saw 3669 inventory entries, selected all 75 available slots for missing FileStats, and deferred 763 entries by cap. All 75 selected acquisitions returned METADATA_READY; no per-torrent verification failure was recorded.
+- [x] First ordinary production run completed successfully in 179.05 seconds. The 75 selected acquisitions succeeded; both output manifests and source cache were updated.
+- [x] Timer enabled and first automatic run completed successfully (11:57:19–12:00:53 +05; application elapsed 213.60 seconds). A further scheduled run started at 12:02:27 and completed at 12:05:41 +05 (193.83 seconds). Both selected 75 missing-FileStats items, all 75 reached METADATA_READY, both manifests and the source cache were updated, and systemd reported Result=success / ExecMainStatus=0.
+- [x] After the second timer run, torr2strm.timer remained enabled/active and torr2strm.service was inactive/dead with Result=success. Its next monotonic timer trigger was correctly scheduled after service completion.
+- [x] The same five no-playable-video QUALITY_SKIP records appeared in each real run. These are deterministic media-inventory skips, not FileStats acquisition failures; no retry-wait, per-torrent deferred error, or terminal FileStats verification was observed in these runs.
+- [x] Manifest schema v5, NFO format v3 and source-cache v1 were preserved. No clean rebuild, output-root deletion or schema migration was required.

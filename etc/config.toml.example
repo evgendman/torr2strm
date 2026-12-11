@@ -3,7 +3,7 @@
 # Jellyfin keeps the existing default root below; Kodi/Elementum gets a second root.
 
 [torrserver]
-url = "http://127.0.0.1:8097"
+url = "http://127.0.0.1:8092"
 timeout_sec = 20
 remove_timeout_sec = 60
 metadata_wait_sec = 10
