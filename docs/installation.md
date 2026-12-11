@@ -16,7 +16,7 @@ Use an official tag and its two release assets. The release page is the source o
 
 The following example uses v1.4.19; change `VERSION` only to another published stable version.
 
-\`\`\`bash
+```bash
 set -euo pipefail
 
 VERSION=1.4.19
@@ -35,20 +35,20 @@ cd "torr2strm-v$VERSION"
 
 python3 -m compileall -q torr2strm.py tests
 python3 torr2strm.py --version
-\`\`\`
+```
 
 The GitHub release workflow has already run the complete pytest suite before publishing the archive. To repeat the suite locally, create a virtual environment and install pytest there rather than modifying the system Python:
 
-\`\`\`bash
+```bash
 python3 -m venv .venv
 . .venv/bin/activate
 python -m pip install --upgrade pip pytest
 python -m pytest -q
-\`\`\`
+```
 
 Before installation, back up the executable, configuration and unit files. Keep the backup under the user's home directory or another deliberate backup location, not in a disposable temporary directory.
 
-\`\`\`bash
+```bash
 set -euo pipefail
 
 BACKUP="$HOME/torr2strm-backup-v$VERSION-$(date +%Y%m%dT%H%M%S)"
@@ -61,37 +61,37 @@ sudo cp -a /etc/systemd/system/torr2strm.service /etc/systemd/system/torr2strm.t
 systemctl is-enabled torr2strm.timer > "$BACKUP/timer-enabled" 2>&1 || true
 systemctl is-active torr2strm.timer > "$BACKUP/timer-active" 2>&1 || true
 
-printf 'Backup: %s\\n' "$BACKUP"
-\`\`\`
+printf 'Backup: %s\n' "$BACKUP"
+```
 
 Run the installer from the extracted release directory:
 
-\`\`\`bash
+```bash
 sudo ./install.sh
 /usr/bin/python3 /opt/torr2strm/torr2strm.py --version
-\`\`\`
+```
 
 The installer stops the timer and service, replaces the program and shipped units, preserves an existing `/etc/torr2strm/config.toml`, and runs `systemctl daemon-reload`. It remembers whether the timer was enabled and restores its enabled/disabled state, but it does not start the timer or the service. It does not clear either output root, either manifest, TorrServer data, or the source cache.
 
 Review the production configuration and run a controlled dry run before enabling scheduled execution:
 
-\`\`\`bash
+```bash
 sudo /usr/bin/python3 /opt/torr2strm/torr2strm.py \\
   --config /etc/torr2strm/config.toml --dry-run
 
 systemctl show torr2strm.service -p Result -p ExecMainStatus --no-pager
 sudo journalctl -u torr2strm.service -n 100 --no-pager
-\`\`\`
+```
 
 `--dry-run` does not create, update or delete managed STRM/NFO output files, manifests or directories, and it does not remove source torrents. It does read TorrServer and may update the source-cache metadata to remove the obsolete v1.4.18 `filestats_cursor` field. If notifications are enabled, dry-run events may still be dispatched through Apprise; use a separate temporary configuration with notifications disabled when notification side effects are not wanted.
 
 After reviewing the result, start the timer only when scheduled synchronization is approved:
 
-\`\`\`bash
+```bash
 sudo systemctl enable --now torr2strm.timer
 systemctl list-timers --all torr2strm.timer --no-pager
 systemctl is-active torr2strm.timer
-\`\`\`
+```
 
 Enabling the timer can trigger a catch-up run when its monotonic schedule is already due. Follow the service journal until a `DONE` line and verify `Result=success` and `ExecMainStatus=0`.
 
