@@ -17,6 +17,7 @@
 - Terminal hashes are not queried automatically and do not consume missing-FileStats slots. Existing managed output is preserved while a terminal hash remains in the full TorrServer inventory; a confirmed source disappearance still cleans it up.
 - Keep manifest schema v5 and NFO format v3 unchanged. The source-cache v1 format gains optional backward-compatible cursor and verification-state fields; existing v1.4.16 cache files remain usable without rebuilding the FileStats inventory.
 - Develop from the v1.4.16 source tag. The previously published v1.4.17 release is withdrawn from recommended deployment and retained only for traceability.
+- Published as a stable GitHub Release on 2026-12-10; official archive checksum and all 73 tests passed on reference MINI-Ubuntu (Python 3.14.4). The host was subsequently upgraded, and its controlled v1.4.18 trial sync completed successfully.
 
 ## 1.4.17
 
