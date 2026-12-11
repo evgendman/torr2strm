@@ -38,7 +38,7 @@ Jellyfin is the authoritative/read-write output. Kodi/Elementum is read-only: de
 | `tv_unmatched_season` | `0` | Season number used when a TV file's season cannot be inferred from its path/title. `0` corresponds to Specials-style season semantics. |
 | `video_extensions` | See `etc/config.toml.example` | List of file extensions eligible for video STRM generation and cached-NFO lookup. Extensions may be written with or without the leading dot. Audio, subtitle and image files do not get their own video STRM. |
 | `source_cache_path` | `/var/lib/torr2strm/source_cache.json` | Private persistent cache of complete TorrServer FileStats inventories, keyed by full infohash. Only immutable file IDs, relative paths, lengths and original order are cached; mutable title/category/custom metadata are refreshed from `action=list` each run. The cache is disposable and rebuilt on misses or validation failures. |
-| `max_torrents_missing_filestats_per_run` | `50` | Maximum number of torrents per run for which valid FileStats are absent from both the current `action=list` item and the local source cache. Cache hits and valid list-embedded FileStats are never limited. `0` disables the cap. The full inventory is still retrieved every run. |
+| `max_torrents_missing_filestats_per_run` | `75` | Maximum number of torrents per run for which valid FileStats are absent from both the current `action=list` item and the local source cache. Cache hits and valid list-embedded FileStats are never limited. The first eligible torrents are selected in the order returned by TorrServer `action=list`. A successful acquisition stores FileStats, so the torrent leaves the queue automatically; a failed acquisition is retried in the next run. `0` disables the cap. The full inventory is still retrieved every run. |
 
 ### Quality decision rules
 
@@ -117,7 +117,11 @@ root = "/mnt/torr2strm-media-kodi"
 manifest = ".torr2strm/manifest.json"
 enabled = true
 
-# Legacy [quality] timeout/retries keys are intentionally omitted in v1.4.1.
+[sync]
+source_cache_path = "/var/lib/torr2strm/source_cache.json"
+max_torrents_missing_filestats_per_run = 75
+tv_unmatched_season = 0
+# Legacy [quality] timeout/retries keys are intentionally omitted.
 
 [logging]
 level = "INFO"
