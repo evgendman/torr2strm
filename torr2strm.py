@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""torr2strm 1.4.15 - TorrServer-only STRM/NFO materialization.
+"""TorrServer-only STRM/NFO materialization.
 
 Key rules:
 - TorrServer is the sole source of torrent identity, category, metadata, and file inventory.
