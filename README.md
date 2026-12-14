@@ -1,4 +1,4 @@
-# torr2strm v1.4.20 (development)
+# torr2strm v1.4.20
 
 > **Withdrawal notice — 2026-12-10:** the published stable v1.4.17 release is superseded and must not be installed. Its `[sync].max_torrents_per_run` setting caps the entire TorrServer inventory. v1.4.18 replaced that behavior with a limit only for torrents missing valid FileStats in both the current `action=list` item and the local cache. v1.4.19 retains that rule, removes the persistent cursor, and selects eligible items in `action=list` order.
 
@@ -8,7 +8,7 @@ TorrServer -> multiple materialized STRM/NFO trees.
 Development plan: [ROADMAP.md](ROADMAP.md).  
 Release preparation and automated publication: [docs/releasing.md](docs/releasing.md).
 
-**Release status:** `v1.4.19` is the current stable release. The official [GitHub Release](https://github.com/evgendman/torr2strm/releases/tag/v1.4.19) and `v1.4.19` tag were published on 2026-12-11 at commit `65966aea60c6633824ed0d5635fd1b1d09a15e1e`. The release workflow passed source/version validation, compilation, all 75 tests, archive creation and checksum publication. It is installed on reference MINI-Ubuntu; the first production sync and two timer-triggered runs completed successfully. The timer is enabled and active. This release removes the persistent FileStats cursor, sets the missing-FileStats batch limit to 75, and verifies Apprise warning/warning/critical delivery for all three failed verification attempts. See [CHANGELOG.md](CHANGELOG.md), [ROADMAP.md](ROADMAP.md), [current deployment state](project/CURRENT_STATE.md), and the [release procedure](docs/releasing.md).
+**Release status:** `v1.4.20` has passed reference-host production acceptance on 2026-12-14 and is the release candidate in [PR #27](https://github.com/evgendman/torr2strm/pull/27). The reviewed merge updates `RELEASE_VERSION` and triggers the documented workflow to publish the stable tag, archive and `SHA256SUMS`. The release adds optional read-only reuse of arr2torr FileStats in SQLite; production stress runs confirmed SQLite hits, local-cache warm-up, zero redundant TorrServer detail requests on cache hits, and a subsequent `FAST_PATH=true` run. The timer remains enabled/active. The prior stable v1.4.19 is retained in the release history. See [CHANGELOG.md](CHANGELOG.md), [ROADMAP.md](ROADMAP.md), [current deployment state](project/CURRENT_STATE.md), and the [release procedure](docs/releasing.md).
 
 TorrServer is the source of truth for current torrent membership, category and mutable metadata. FileStats are taken from the current list response, the local source cache, or—when configured—the read-only arr2torr SQLite cache before falling back to TorrServer detail activation. The service then materializes independent Jellyfin and Kodi/Elementum output trees.
 
