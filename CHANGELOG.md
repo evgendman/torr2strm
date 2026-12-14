@@ -2,7 +2,7 @@
 
 ## 1.4.20
 
-**Development candidate — not yet released.**
+**Production acceptance completed on 2026-12-14; stable publication is performed by the main-branch release workflow after PR #27 is merged.**
 
 - Add an optional [arr2torr].database_path setting and read the shared torrent_file_stats table in SQLite read-only mode.
 - Preserve the source order: current TorrServer action=list, local source_cache.json, arr2torr SQLite, then the existing TorrServer action=get /playlist fallback.
@@ -12,6 +12,7 @@
 - Add source counters and regression coverage for shared-database reuse, read-only access, source priority, cache warm-up, invalid/missing rows, schema mismatch and database-unavailable fallback.
 - Keep source-cache v1, manifest v5 and NFO v3 unchanged.
 
+**Reference-host production acceptance — 2026-12-14:** v1.4.20 was installed on MINI-Ubuntu with `[arr2torr].database_path` pointing to the existing shared database. The live stress test introduced multiple new hashes through the normal Radarr-1080 workflow and its replacement-release waves. Successful FileStats imports were reused by torr2strm from SQLite and then retained in its local source cache. A representative new-hash sync recorded `list=1,get=0,playlist=0,polls=0`, `cache_hits=4457,cache_misses=1`, `arr2torr_db_hits=1`, and zero DB misses/invalid rows/errors; it created the expected Jellyfin and Kodi STRM outputs. The next unchanged-inventory run entered `FAST_PATH=true` in 19.53s with `get=0,playlist=0,polls=0`, 4458 cache hits, zero cache misses and zero SQLite lookups/errors. No arr2torr database writes, schema changes, manifest migration or NFO format change were made. GitHub Actions and local validation passed all 83 tests; the live preflight had already confirmed query-only SQLite access and checksum-valid rows.
 ## 1.4.19
 
 - Remove the persistent FileStats cursor. Each run selects the first eligible torrents in the current TorrServer `action=list` order.
