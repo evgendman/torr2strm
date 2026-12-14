@@ -2,7 +2,7 @@
 
 ## 1.4.20
 
-**Production acceptance completed on 2026-12-14; stable publication is performed by the main-branch release workflow after PR #27 is merged.**
+**Stable release published on 2026-12-14** as [GitHub Release v1.4.20](https://github.com/evgendman/torr2strm/releases/tag/v1.4.20). Tag target: `c403c1c99b625c2edeea6f91947010ecc92e55bd`. Main-branch CI and the release workflow passed; the release archive and SHA256SUMS were uploaded.
 
 - Add an optional [arr2torr].database_path setting and read the shared torrent_file_stats table in SQLite read-only mode.
 - Preserve the source order: current TorrServer action=list, local source_cache.json, arr2torr SQLite, then the existing TorrServer action=get /playlist fallback.
