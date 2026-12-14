@@ -895,3 +895,67 @@ This follow-up is intentionally **non-blocking for v1.4.15**: the released v1.4.
 - Missing/corrupt/incompatible/unavailable SQLite data safely falls back to TorrServer and does not change existing verification/retry semantics.
 - The arr2torr database bytes and schema remain unchanged; no arr2torr code, schema, timer, or configuration is modified.
 - All existing and new tests pass. Manifest v5, NFO v3 and source-cache v1 remain unchanged.
+
+
+## Phase 25 — Persist terminal skips for torrents without playable video (planned for v1.4.21)
+
+**Status: design recorded; implementation not started.** This phase removes repeated file-type classification and repeated error reporting for torrents whose complete, validated FileStats inventory contains no file matching the configured `[sync].video_extensions`. This is a deterministic property of the torrent's metainfo, not a transient media-probing failure. The terminal result is scoped to the exact infohash and the current video-classification policy.
+
+### Problem and current behavior
+
+- `SyncCoordinator.run()` calls `_collect_required_files(snapshot)` for every torrent during a full reconciliation. That method scans the torrent's FileStats and returns an empty set when none of the file paths has a supported video extension.
+- The caller adds such a hash to the in-memory `permanent_skip_hashes` set and emits `QUALITY_SKIP reason=no_playable_video_files`. The set is discarded when the process exits, so the same classification and error-level event are repeated on a later full reconciliation.
+- This is not necessarily repeated on every five-minute timer tick: when the inventory projection and managed outputs are unchanged, the guarded `FAST_PATH` returns before the quality loop. The redundant work appears when a full reconciliation is triggered, for example by an inventory change elsewhere.
+- A torrent's complete metainfo is identified by its infohash. If its validated FileStats contain no supported video file, additional peers or repeated TorrServer requests cannot make a playable video file appear in that same torrent. An alternate release has a different infohash and must be classified independently.
+- The current terminal decision is correct within one run, but it is not persisted across runs. Its log severity and contribution to `quality_unresolved`/`failed` also blur a deterministic skip with a recoverable processing failure.
+
+### Agreed behavior
+
+1. **Terminal decision requires complete, validated FileStats.** Only classify a torrent as `no_playable_video_files` after torr2strm has a complete, validated, non-empty file inventory from an allowed source: current TorrServer `action=list`, local source cache, arr2torr SQLite, or the established TorrServer detail fallback. Missing, empty, malformed, incomplete or deferred FileStats must never be treated as proof that no video exists.
+2. **Scope state to one infohash.** Persist the terminal decision by canonical full infohash. Never key by title, media identity, Radarr/Sonarr ID, or output directory. A blocklisted or alternate release is evaluated independently because it has another infohash.
+3. **Persist in the existing source cache.** Add an optional top-level `quality_terminal_skips` map to `source_cache.json`, keyed by infohash. Keep source-cache format version 1, the existing `torrents` FileStats records, `filestats_verification`, manifest v5 and NFO v3 unchanged. Do not introduce a second database or a standalone state file.
+4. **Record enough evidence to validate reuse.** Each terminal record stores at least the reason (`no_playable_video_files`), a fingerprint of the complete FileStats inventory used for classification, a fingerprint of the normalized video-extension policy, and a classification-policy revision. A timestamp may be retained for diagnostics; it must not affect identity or cause periodic expiry.
+5. **Fingerprint the policy deterministically.** Normalize configured extensions (case, leading dot and duplicates), sort them deterministically, and include them together with an explicit classifier revision in the policy fingerprint. A change to supported extensions or to the semantics of `is_video` invalidates old decisions and causes reclassification. A change to unrelated settings must not.
+6. **Skip repeated classification.** When the current hash is present in the successful complete TorrServer inventory and both the current validated FileStats fingerprint and policy fingerprint match the persisted terminal record, bypass `_collect_required_files()`, quality/NFO resolution and repeated `QUALITY_SKIP` error logging for that hash. Continue treating it as a known current inventory member, not as a missing or deferred torrent.
+7. **Preserve output cleanup semantics.** The first terminal classification still removes previously managed Jellyfin/Kodi STRM/NFO output for that hash, as the current implementation intends. Commit the terminal record only after every enabled output has reconciled the skip successfully and the corresponding manifests no longer retain that hash. If cleanup or manifest reconciliation fails, do not persist a reusable terminal result; leave the item eligible for a later full reconciliation so cleanup can be retried.
+8. **Do not count deterministic skips as errors.** Emit one informational/warning transition event when a terminal record is first created or invalidated/reclassified. On later matching runs, do not emit another error-level `QUALITY_SKIP`. Add a separate `quality_terminal_skipped` counter to `DONE`; exclude matching terminal skips from `quality_unresolved` and the run's `failed` count. Do not suppress real output-cleanup errors.
+9. **Recover when policy or evidence changes.** If the policy fingerprint changes, or a valid current FileStats inventory no longer matches the recorded inventory fingerprint, discard the terminal decision and run normal classification. If a supported video is now present, process the torrent normally and remove its terminal record after successful cache/state persistence.
+10. **Prune only on authoritative disappearance.** Remove a terminal record only after a successful complete current `action=list` inventory confirms that its infohash is absent. A list/API/network failure must preserve terminal records, matching existing source-cache pruning rules. A hash present but deferred because its FileStats cannot currently be read must not be reclassified or have old managed output removed.
+11. **Keep the cache backward-compatible and failure-safe.** Older source-cache v1 files without `quality_terminal_skips` load normally. Invalid individual terminal records are ignored and re-evaluated; they must not invalidate otherwise usable FileStats cache contents. Save the new map atomically with the existing source-cache update. A cache-write failure must not make an otherwise successful media sync destructive.
+12. **Keep the fast path correct.** The projection signature must continue to represent the complete current inventory and relevant configuration. A matching terminal record must not be mistaken for an unresolved/deferred source item; a policy change must force reconciliation and re-evaluate affected terminal records. Preserve managed-file integrity checks before `FAST_PATH=true`.
+
+### Implementation tasks
+
+- [ ] Add deterministic video-extension normalization and a classifier-policy fingerprint with an explicit revision.
+- [ ] Add a validated, optional `quality_terminal_skips` map to source-cache v1; preserve all existing cache fields and compatibility with files that lack the map.
+- [ ] Calculate and persist terminal records only from complete, validated FileStats inventories.
+- [ ] On matching hash, inventory fingerprint and policy fingerprint, bypass repeated `_collect_required_files()` and quality/NFO preparation.
+- [ ] Reconcile Jellyfin and Kodi output cleanup on the first terminal classification; persist the terminal record only after all enabled outputs and manifests confirm success.
+- [ ] Clear/re-evaluate terminal state after a supported-video-policy or file-inventory fingerprint change; clear it when a previously skipped torrent becomes playable.
+- [ ] Prune terminal records only after a successful full inventory confirms source disappearance; preserve them on failed/incomplete inventory retrieval.
+- [ ] Add a separate `quality_terminal_skipped` summary counter. Keep deterministic terminal skips out of `quality_unresolved` and `failed`; report transition events once rather than on every full reconciliation.
+- [ ] Preserve the existing Jellyfin authoritative cleanup, Kodi managed-file cleanup, deferred-item preservation, and source-disappearance behavior.
+- [ ] Update README/CHANGELOG/ROADMAP/current-state documentation for the implemented behavior when preparing the release.
+- [ ] Keep source-cache v1, manifest v5 and NFO v3 unchanged unless implementation proves a serialized-format change is unavoidable and separately justified.
+
+### Regression requirements and acceptance
+
+- A complete FileStats inventory containing only non-video files creates one terminal record on the first successful full reconciliation.
+- A second full reconciliation with the same hash, identical inventory and identical policy does not rescan the files for video extensions, does not repeat the error-level event, and increments `quality_terminal_skipped` instead of `quality_unresolved`/`failed`.
+- A still-listed terminal hash does not re-enter FileStats acquisition, does not consume the missing-FileStats batch, and does not trigger `action=get` or `/playlist` because of the terminal classification.
+- An empty/missing/malformed/deferred FileStats inventory never creates a terminal record and preserves prior managed output.
+- A different infohash with the same title is classified independently; a playable alternate release proceeds normally.
+- Changing the normalized supported-extension list invalidates only the affected terminal decisions. A formerly non-playable inventory that now matches a supported extension is processed and the terminal record is cleared.
+- Changing the classifier revision also forces reclassification; unrelated configuration changes do not.
+- First-pass cleanup removes only files recorded as managed by the existing manifests. A failed cleanup or manifest update does not persist the terminal marker and is retried on a later full run.
+- A successful full inventory that no longer contains a terminal hash prunes its record; a failed/incomplete inventory preserves it.
+- Legacy source-cache v1 files without the optional map load unchanged. Malformed individual terminal records degrade to reclassification without discarding valid FileStats cache entries.
+- A warmed inventory with only unchanged terminal skips can still take `FAST_PATH=true` after complete inventory/signature and managed-output integrity checks pass.
+- Existing output reconciliation, source-cache pruning, deferred-item preservation, and reverse-deletion safety regressions continue to pass.
+
+### Non-goals
+
+- Do not infer that a torrent is terminal because TorrServer metadata is unavailable, `action=get` times out, `/playlist` fails, FileStats are absent, or quality/ffprobe metadata cannot be resolved.
+- Do not mark the movie/title or Arr item as terminal; only the exact torrent infohash is classified.
+- Do not delete the source torrent from TorrServer, blocklist it in Radarr/Sonarr, or alter Seerr state as part of this phase.
+- Do not add automatic expiry or periodic retries for a matching terminal record. Re-evaluation is driven by changed evidence/policy or confirmed source disappearance/reappearance.
