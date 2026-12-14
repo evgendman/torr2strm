@@ -8,7 +8,7 @@
 - Phase 26 persists optional stat fingerprints in the same source cache for managed STRM and per-item NFO files. It reuses them only when output root, filesystem type, relative path, role, expected digest and all stat fields (device, inode, mode, size, mtime_ns, ctime_ns) match. Shared series-level tvshow.nfo remains fully read and checked. Unsupported filesystems and every mismatch use the original content-read path.
 - Serialized versions remain source-cache v1, manifest v5 and NFO v3.
 - Local validation on MINI-Ubuntu: Python 3.14.4 compilation passed; all 105 regression tests passed.
-- GitHub PR/CI and live acceptance on the reference production inventory have not yet been performed. Candidate not published, tagged, installed or deployed.
+- GitHub PR #28 is open and mergeable; CI #317 passed on 2026-12-14 using Python 3.13. Live acceptance on the reference production inventory is pending. Candidate not merged, published, tagged, installed or deployed.
 - Production remains on stable v1.4.20; the installed source, production config, timer, manifests, output trees, TorrServer inventory and arr2torr database were not modified.
 
 ## Current stable release and production acceptance
