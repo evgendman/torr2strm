@@ -1,6 +1,9 @@
+import hashlib
 import json
 import logging
 import os
+import pytest
+import sqlite3
 import stat
 import tempfile
 from pathlib import Path
@@ -169,6 +172,46 @@ def torrent(h="a" * 40, title="Film", category="movie", paths=None, lengths=None
 
 
 
+
+
+def create_arr2torr_db(path, torrent_hash, files, *, schema_version=1, checksum_override=None):
+    """Create the public arr2torr torrent_file_stats contract for integration tests."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE torrent_file_stats (
+                hash TEXT PRIMARY KEY,
+                schema_version INTEGER NOT NULL,
+                files_json TEXT NOT NULL,
+                files_sha256 TEXT NOT NULL,
+                captured_at TEXT NOT NULL,
+                cache_drop_status TEXT NOT NULL DEFAULT 'pending',
+                cache_drop_attempt_count INTEGER NOT NULL DEFAULT 0,
+                cache_drop_started_at TEXT,
+                cache_drop_last_attempt_at TEXT,
+                cache_drop_next_retry_at TEXT,
+                cache_drop_last_error TEXT,
+                cache_dropped_at TEXT
+            )
+            """
+        )
+        files_json = json.dumps(
+            files, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+        )
+        checksum = checksum_override or hashlib.sha256(files_json.encode("utf-8")).hexdigest()
+        connection.execute(
+            """
+            INSERT INTO torrent_file_stats
+                (hash, schema_version, files_json, files_sha256, captured_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (torrent_hash, schema_version, files_json, checksum, "2026-12-14T06:00:00+00:00"),
+        )
+    return path
+
+
 def attach_existing_probe(t, payload):
     data = json.loads(t.get("Data") or "{}")
     data["ffprobe"] = payload
@@ -222,6 +265,216 @@ def probe(width=1920, height=1080, codec="h264", audio=True, hdr=None):
 
 def run(cfg_data, client):
     return SyncCoordinator(cfg_data, client, dry_run=False).run()
+
+
+
+
+def test_arr2torr_sqlite_file_stats_are_used_and_warm_local_cache():
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        h = "a1" * 20
+        source = torrent(
+            h=h, title="Shared Cache Film 2026", category="movie",
+            paths=["Film/Film.mkv", "Film/Film.en.srt", "Film/Sample.mkv"],
+            lengths=[300, 10, 20], data={"tmdbId": 4455},
+        )
+        # The array order is deliberately different from lexical path order.
+        shared_files = [
+            {"id": 31, "path": "Film/Film.mkv", "length": 300},
+            {"id": 9, "path": "Film/Film.en.srt", "length": 10},
+            {"id": 47, "path": "Film/Sample.mkv", "length": 20},
+        ]
+        db_path = create_arr2torr_db(base / "arr-state.db", h, shared_files)
+        config = cfg(base / "jelly", base / "kodi")
+        config["arr2torr"] = {"database_path": str(db_path)}
+        client = FakeClient([source])
+
+        coordinator = SyncCoordinator(config, client, dry_run=False)
+        assert coordinator.run() == 0
+
+        assert client.get_calls == []
+        assert coordinator.source_stats["arr2torr_db_hits"] == 1
+        assert coordinator.source_stats["arr2torr_db_misses"] == 0
+        assert coordinator.source_stats["action_get"] == 0
+        assert coordinator.source_stats["playlist_loads"] == 0
+        assert coordinator.arr2torr_reader is None  # connection closed after inventory scan
+
+        local_cache = json.loads(
+            Path(config["sync"]["source_cache_path"]).read_text(encoding="utf-8")
+        )
+        cached = local_cache["torrents"][h]["files"]
+        assert [item["id"] for item in cached] == [31, 9, 47]
+        assert [item["order"] for item in cached] == [0, 1, 2]
+        jelly_manifest = json.loads(
+            (base / "jelly" / ".torr2strm" / "manifest.json").read_text(encoding="utf-8")
+        )
+        assert jelly_manifest["torrents"][h]["title"] == "Shared Cache Film 2026"
+        assert jelly_manifest["torrents"][h]["metadata"]["tmdbid"] == "4455"
+
+        # A subsequent run is satisfied by the local torr2strm cache and does not
+        # consult SQLite again.
+        second = SyncCoordinator(config, client, dry_run=False)
+        assert second.run() == 0
+        assert second.source_stats["source_cache_hits"] == 1
+        assert second.source_stats["arr2torr_db_hits"] == 0
+        assert client.get_calls == []
+
+
+def test_arr2torr_sqlite_bad_checksum_falls_back_to_torrserver():
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        h = "b2" * 20
+        source = torrent(
+            h=h, title="Bad Shared Cache Film", category="movie",
+            paths=["Bad.Shared.Cache.Film.mkv"], data={"tmdbId": 5522},
+        )
+        shared_files = [{"id": 4, "path": "Bad.Shared.Cache.Film.mkv", "length": 100}]
+        db_path = create_arr2torr_db(
+            base / "arr-state.db", h, shared_files, checksum_override="0" * 64,
+        )
+        config = cfg(base / "jelly", base / "kodi")
+        config["arr2torr"] = {"database_path": str(db_path)}
+        client = FakeClient([source])
+
+        coordinator = SyncCoordinator(config, client, dry_run=True)
+        snapshots, deferred = coordinator._get_snapshot_list()
+
+        assert deferred == set()
+        assert len(snapshots) == 1
+        assert coordinator.source_stats["arr2torr_db_invalid"] == 1
+        assert coordinator.source_stats["arr2torr_db_hits"] == 0
+        assert client.get_calls == [h]
+
+
+def test_arr2torr_sqlite_missing_row_falls_back_to_torrserver():
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        h = "c3" * 20
+        source = torrent(h=h, title="No Shared Row Film", category="movie", data={"tmdbId": 6633})
+        # A valid table with no matching row.
+        db_path = create_arr2torr_db(
+            base / "arr-state.db", "d4" * 20,
+            [{"id": 1, "path": "Other.mkv", "length": 100}],
+        )
+        config = cfg(base / "jelly", base / "kodi")
+        config["arr2torr"] = {"database_path": str(db_path)}
+        client = FakeClient([source])
+
+        coordinator = SyncCoordinator(config, client, dry_run=True)
+        snapshots, deferred = coordinator._get_snapshot_list()
+
+        assert deferred == set()
+        assert len(snapshots) == 1
+        assert coordinator.source_stats["arr2torr_db_misses"] == 1
+        assert coordinator.source_stats["arr2torr_db_errors"] == 0
+        assert client.get_calls == [h]
+
+
+def test_arr2torr_sqlite_unavailable_is_non_fatal_and_falls_back():
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        h = "e5" * 20
+        source = torrent(h=h, title="Unavailable Shared DB Film", category="movie", data={"tmdbId": 7755})
+        config = cfg(base / "jelly", base / "kodi")
+        config["arr2torr"] = {"database_path": str(base / "missing" / "state.db")}
+        client = FakeClient([source])
+
+        coordinator = SyncCoordinator(config, client, dry_run=True)
+        snapshots, deferred = coordinator._get_snapshot_list()
+
+        assert deferred == set()
+        assert len(snapshots) == 1
+        assert coordinator.source_stats["arr2torr_db_errors"] == 1
+        assert coordinator.source_stats["arr2torr_db_hits"] == 0
+        assert client.get_calls == [h]
+
+
+def test_arr2torr_sqlite_schema_version_mismatch_falls_back():
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        h = "f6" * 20
+        source = torrent(h=h, title="Version Mismatch Film", category="movie", data={"tmdbId": 8866})
+        db_path = create_arr2torr_db(
+            base / "arr-state.db", h,
+            [{"id": 6, "path": "Version.Mismatch.mkv", "length": 200}],
+            schema_version=99,
+        )
+        config = cfg(base / "jelly", base / "kodi")
+        config["arr2torr"] = {"database_path": str(db_path)}
+        client = FakeClient([source])
+
+        coordinator = SyncCoordinator(config, client, dry_run=True)
+        snapshots, deferred = coordinator._get_snapshot_list()
+
+        assert deferred == set()
+        assert len(snapshots) == 1
+        assert coordinator.source_stats["arr2torr_db_invalid"] == 1
+        assert client.get_calls == [h]
+
+
+def test_arr2torr_database_never_resurrects_hash_absent_from_torrserver_inventory():
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        h = "39" * 20
+        db_path = create_arr2torr_db(
+            base / "arr-state.db", h,
+            [{"id": 3, "path": "Already.Removed.mkv", "length": 123}],
+        )
+        config = cfg(base / "jelly", base / "kodi")
+        config["arr2torr"] = {"database_path": str(db_path)}
+        coordinator = SyncCoordinator(config, FakeClient([]), dry_run=True)
+
+        snapshots, deferred = coordinator._get_snapshot_list()
+
+        assert snapshots == []
+        assert deferred == set()
+        assert coordinator.arr2torr_reader is None
+        assert coordinator.source_stats["arr2torr_db_hits"] == 0
+        assert coordinator.source_stats["arr2torr_db_misses"] == 0
+
+
+def test_arr2torr_reader_opens_database_read_only():
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        h = "17" * 20
+        db_path = create_arr2torr_db(
+            base / "arr-state.db", h,
+            [{"id": 2, "path": "Read.Only.mkv", "length": 321}],
+        )
+        reader = torr2strm_module.Arr2TorrFileStatsReader(db_path)
+        try:
+            with pytest.raises(sqlite3.OperationalError):
+                reader.connection.execute("DELETE FROM torrent_file_stats")
+            files, captured_at = reader.get(h)
+            assert [item["Id"] for item in files] == [2]
+            assert captured_at == "2026-12-14T06:00:00+00:00"
+        finally:
+            reader.close()
+
+
+def test_action_list_file_stats_take_precedence_over_arr2torr_database():
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        h = "28" * 20
+        source = torrent(h=h, title="List Takes Priority Film", category="movie")
+        db_path = create_arr2torr_db(
+            base / "arr-state.db", h,
+            [{"id": 999, "path": "Stale.mkv", "length": 999}],
+        )
+        class ListFileStatsClient(FakeClient):
+            def list_torrents(self):
+                return [dict(self.torrents[h])]
+
+        config = cfg(base / "jelly", base / "kodi")
+        config["arr2torr"] = {"database_path": str(db_path)}
+        coordinator = SyncCoordinator(config, ListFileStatsClient([source]), dry_run=True)
+        snapshots, deferred = coordinator._get_snapshot_list()
+
+        assert deferred == set()
+        assert len(snapshots) == 1
+        assert [item.file_id for item in snapshots[0].files] == [1]
+        assert coordinator.source_stats["list_file_stats"] == 1
+        assert coordinator.source_stats["arr2torr_db_hits"] == 0
 
 
 def test_action_list_top_level_file_stats_are_used_without_action_get():
@@ -623,16 +876,24 @@ def test_missing_filestats_batch_limit_is_explicit_and_defaults_to_75():
     example = Path(__file__).resolve().parents[1] / "etc" / "config.toml.example"
     example_text = example.read_text(encoding="utf-8")
     assert "max_torrents_missing_filestats_per_run = 75" in example_text
-    assert torr2strm_module.load_config(example)["sync"]["max_torrents_missing_filestats_per_run"] == 75
+    example_config = torr2strm_module.load_config(example)
+    assert example_config["sync"]["max_torrents_missing_filestats_per_run"] == 75
+    assert example_config["arr2torr"]["database_path"] == "/var/lib/torr-arr-importer/state.db"
 
     # Older user configs may omit this setting; the new fallback must also be 75.
     with tempfile.TemporaryDirectory() as td:
         legacy_config = Path(td) / "config.toml"
-        legacy_config.write_text(
-            example_text.replace("max_torrents_missing_filestats_per_run = 75\n", ""),
-            encoding="utf-8",
+        legacy_text = example_text.replace("max_torrents_missing_filestats_per_run = 75\n", "")
+        legacy_text = legacy_text.replace(
+            '[arr2torr]\n# Optional read-only source of validated FileStats captured by arr2torr.\n'
+            '# Leave empty to disable the shared SQLite lookup.\n'
+            'database_path = "/var/lib/torr-arr-importer/state.db"\n\n',
+            "",
         )
-        assert torr2strm_module.load_config(legacy_config)["sync"]["max_torrents_missing_filestats_per_run"] == 75
+        legacy_config.write_text(legacy_text, encoding="utf-8")
+        legacy_loaded = torr2strm_module.load_config(legacy_config)
+        assert legacy_loaded["sync"]["max_torrents_missing_filestats_per_run"] == 75
+        assert legacy_loaded["arr2torr"]["database_path"] == ""
 
 def test_extract_btih_accepts_magnet():
     h = "064de6b3010e8a7f8df1098b8bab407af0405f86"

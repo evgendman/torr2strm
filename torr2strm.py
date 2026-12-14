@@ -25,6 +25,7 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import shutil
+import sqlite3
 import stat
 import sys
 import tempfile
@@ -37,7 +38,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass, replace
 from typing import Any
 
-VERSION = "1.4.19"
+VERSION = "1.4.20"
 KODI_COMPONENT_MAX_BYTES = 255
 MANIFEST_VERSION = 5
 NFO_FORMAT_VERSION = 3
@@ -1763,6 +1764,145 @@ def cached_file_stats(record: Any) -> list[dict[str, Any]] | None:
     ]
 
 
+
+ARR2TORR_FILE_STATS_SCHEMA_VERSION = 1
+
+
+class Arr2TorrRecordError(ValueError):
+    """A row exists in arr2torr but is not a compatible, validated FileStats record."""
+
+
+class Arr2TorrFileStatsReader:
+    """Read immutable FileStats from arr2torr without ever modifying its database."""
+
+    REQUIRED_COLUMNS = {
+        "hash", "schema_version", "files_json", "files_sha256", "captured_at",
+    }
+
+    def __init__(self, path: Path):
+        self.path = path.expanduser().resolve()
+        uri = self.path.as_uri() + "?mode=ro"
+        self.connection = sqlite3.connect(uri, uri=True, timeout=1.0)
+        self.connection.row_factory = sqlite3.Row
+        self.connection.execute("PRAGMA query_only = ON")
+        self.connection.execute("PRAGMA busy_timeout = 1000")
+
+        columns = {
+            str(row["name"])
+            for row in self.connection.execute(
+                "PRAGMA table_info(torrent_file_stats)"
+            ).fetchall()
+        }
+        missing = self.REQUIRED_COLUMNS - columns
+        if missing:
+            self.close()
+            raise sqlite3.DatabaseError(
+                "arr2torr torrent_file_stats schema is missing required columns: "
+                + ", ".join(sorted(missing))
+            )
+
+    def close(self) -> None:
+        connection = getattr(self, "connection", None)
+        if connection is not None:
+            self.connection = None
+            connection.close()
+
+    def __del__(self):
+        try:
+            self.close()
+        except Exception:
+            pass
+
+    @staticmethod
+    def _integer(value: Any, label: str) -> int:
+        if isinstance(value, bool):
+            raise Arr2TorrRecordError(f"{label} must be an integer")
+        if isinstance(value, int):
+            return value
+        if isinstance(value, str) and re.fullmatch(r"[+-]?\d+", value.strip()):
+            return int(value.strip())
+        raise Arr2TorrRecordError(f"{label} must be an integer")
+
+    @classmethod
+    def _validated_files(cls, row: sqlite3.Row, expected_hash: str) -> tuple[list[dict[str, Any]], str]:
+        row_hash = canonical_hash(str(row["hash"] or ""))
+        if row_hash != expected_hash:
+            raise Arr2TorrRecordError(
+                f"row hash mismatch: got {row_hash or 'missing'}, expected {expected_hash}"
+            )
+
+        schema_version = cls._integer(row["schema_version"], "schema_version")
+        if schema_version != ARR2TORR_FILE_STATS_SCHEMA_VERSION:
+            raise Arr2TorrRecordError(
+                f"unsupported arr2torr FileStats schema version {schema_version}"
+            )
+
+        files_json = row["files_json"]
+        checksum = row["files_sha256"]
+        if not isinstance(files_json, str) or not files_json:
+            raise Arr2TorrRecordError("files_json is missing or is not text")
+        if not isinstance(checksum, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", checksum):
+            raise Arr2TorrRecordError("files_sha256 is missing or malformed")
+        actual_checksum = hashlib.sha256(files_json.encode("utf-8")).hexdigest()
+        if actual_checksum != checksum.lower():
+            raise Arr2TorrRecordError("files_sha256 mismatch")
+
+        try:
+            raw_files = json.loads(files_json)
+        except (json.JSONDecodeError, TypeError) as exc:
+            raise Arr2TorrRecordError(f"files_json is invalid: {exc}") from exc
+        if not isinstance(raw_files, list) or not raw_files:
+            raise Arr2TorrRecordError("files_json must contain a non-empty array")
+
+        files: list[dict[str, Any]] = []
+        seen_ids: set[int] = set()
+        seen_paths: set[str] = set()
+        for index, item in enumerate(raw_files, start=1):
+            if not isinstance(item, dict):
+                raise Arr2TorrRecordError(f"FileStats entry {index} is not an object")
+            file_id = cls._integer(item.get("id"), f"FileStats entry {index} id")
+            if file_id <= 0 or file_id in seen_ids:
+                raise Arr2TorrRecordError(f"FileStats entry {index} has an invalid/duplicate id")
+            raw_path = item.get("path")
+            if not isinstance(raw_path, str) or not raw_path.strip():
+                raise Arr2TorrRecordError(f"FileStats entry {index} has an invalid path")
+            if (
+                "\x00" in raw_path
+                or "\\" in raw_path
+                or re.match(r"^[A-Za-z]:", raw_path)
+            ):
+                raise Arr2TorrRecordError(f"FileStats entry {index} has an unsafe path")
+            parsed_path = PurePosixPath(raw_path)
+            if parsed_path.is_absolute() or not parsed_path.parts or ".." in parsed_path.parts:
+                raise Arr2TorrRecordError(f"FileStats entry {index} has an unsafe path")
+            normalized_path = parsed_path.as_posix()
+            if normalized_path in seen_paths:
+                raise Arr2TorrRecordError(f"FileStats entry {index} has a duplicate path")
+            length = cls._integer(item.get("length"), f"FileStats entry {index} length")
+            if length < 0:
+                raise Arr2TorrRecordError(f"FileStats entry {index} has a negative length")
+
+            # The array position is the original zero-based TorrServer FileStats order.
+            files.append({"Id": file_id, "Path": raw_path.strip(), "Length": length})
+            seen_ids.add(file_id)
+            seen_paths.add(normalized_path)
+
+        return files, str(row["captured_at"] or "")
+
+    def get(self, torrent_hash: str) -> tuple[list[dict[str, Any]], str] | None:
+        row = self.connection.execute(
+            """
+            SELECT hash, schema_version, files_json, files_sha256, captured_at
+            FROM torrent_file_stats
+            WHERE hash = ?
+            """,
+            (canonical_hash(torrent_hash),),
+        ).fetchone()
+        if row is None:
+            return None
+        return self._validated_files(row, canonical_hash(torrent_hash))
+
+
 def _empty_source_cache(torrserver_url: str) -> dict[str, Any]:
     return {
         "version": SOURCE_CACHE_VERSION,
@@ -3093,6 +3233,11 @@ class SyncCoordinator:
         self.source_cache_path = Path(
             cfg["sync"].get("source_cache_path", "/var/lib/torr2strm/source_cache.json")
         ).expanduser()
+        arr2torr_path = str(cfg.get("arr2torr", {}).get("database_path", "") or "").strip()
+        self.arr2torr_db_path = Path(arr2torr_path).expanduser() if arr2torr_path else None
+        self.arr2torr_reader: Arr2TorrFileStatsReader | None = None
+        self.arr2torr_db_unavailable = False
+        self.arr2torr_file_stats: dict[str, list[dict[str, Any]]] = {}
         self.source_cache_records: dict[str, Any] = {}
         self.source_projection_signature: str | None = None
         self.source_inventory_hashes: set[str] = set()
@@ -3143,6 +3288,47 @@ class SyncCoordinator:
             )
         return terminal
 
+    def _read_arr2torr_file_stats(self, torrent_hash: str) -> list[dict[str, Any]] | None:
+        """Return validated FileStats from arr2torr; database failures stay recoverable."""
+        if self.arr2torr_db_path is None or self.arr2torr_db_unavailable:
+            return None
+
+        try:
+            if self.arr2torr_reader is None:
+                self.arr2torr_reader = Arr2TorrFileStatsReader(self.arr2torr_db_path)
+            result = self.arr2torr_reader.get(torrent_hash)
+        except Arr2TorrRecordError as exc:
+            self.source_stats["arr2torr_db_invalid"] += 1
+            LOG.warning(
+                "ARR2TORR_DB_RECORD_INVALID hash=%s error=%s fallback=torrserver",
+                torrent_hash, str(exc).replace("\n", " ")[:400],
+            )
+            return None
+        except (OSError, sqlite3.Error, ValueError) as exc:
+            self.source_stats["arr2torr_db_errors"] += 1
+            self.arr2torr_db_unavailable = True
+            if self.arr2torr_reader is not None:
+                self.arr2torr_reader.close()
+                self.arr2torr_reader = None
+            LOG.warning(
+                "ARR2TORR_DB_UNAVAILABLE path=%s error=%s fallback=torrserver",
+                self.arr2torr_db_path, str(exc).replace("\n", " ")[:400],
+            )
+            return None
+
+        if result is None:
+            self.source_stats["arr2torr_db_misses"] += 1
+            return None
+
+        files, captured_at = result
+        self.source_stats["arr2torr_db_hits"] += 1
+        self.arr2torr_file_stats[torrent_hash] = files
+        LOG.info(
+            "ARR2TORR_DB_HIT hash=%s files=%d captured_at=%s",
+            torrent_hash, len(files), captured_at or "unknown",
+        )
+        return files
+
     def _get_snapshot_list(
         self,
         previous_categories: dict[str, str] | None = None,
@@ -3153,6 +3339,8 @@ class SyncCoordinator:
             "action_list": 0, "action_get": 0, "playlist_loads": 0,
             "metadata_poll_gets": 0, "list_embedded": 0, "list_file_stats": 0,
             "source_cache_hits": 0, "source_cache_misses": 0,
+            "arr2torr_db_hits": 0, "arr2torr_db_misses": 0,
+            "arr2torr_db_invalid": 0, "arr2torr_db_errors": 0,
         }
         self.source_stats["action_list"] += 1
         raw_list = self.client.list_torrents()
@@ -3171,9 +3359,9 @@ class SyncCoordinator:
                     self.notification_capture.register_title(normalized_hash, listed_title.strip())
 
         # Decide the limited queue strictly from FileStats availability, not
-        # torrent age or total inventory size. A valid list or cache inventory
-        # is free to process; only hashes missing from all three sources below
-        # are eligible to consume a per-run acquisition slot.
+        # torrent age or total inventory size. Valid list, local-cache and
+        # configured arr2torr inventories are free to process; only hashes
+        # missing from all configured sources consume an acquisition slot.
         missing_inventory: list[tuple[dict[str, Any], str]] = []
         terminal_hashes: set[str] = set()
         for item, h in inventory:
@@ -3191,6 +3379,15 @@ class SyncCoordinator:
                     cached_item = dict(item)
                     cached_item["file_stats"] = cached_files
                     available = _has_usable_file_stats(cached_item, h)
+
+            # The shared arr2torr database is consulted only after both current
+            # action=list data and the local source cache have missed.
+            if not available:
+                shared_files = self._read_arr2torr_file_stats(h)
+                if shared_files is not None:
+                    shared_item = dict(item)
+                    shared_item["FileStats"] = shared_files
+                    available = _has_usable_file_stats(shared_item, h)
 
             if available:
                 previous = self.filestats_verification.pop(h, None)
@@ -3330,6 +3527,24 @@ class SyncCoordinator:
                         )
                 self.source_stats["source_cache_misses"] += 1
 
+                shared_files = self.arr2torr_file_stats.get(h)
+                if shared_files is not None:
+                    stage = "arr2torr_db"
+                    try:
+                        shared_item = dict(item)
+                        shared_item["FileStats"] = shared_files
+                        shared_item, category_value = _resolve_snapshot_category(
+                            shared_item, item, h, stage,
+                        )
+                        snapshot = parse_snapshot(shared_item, h)
+                        accept_snapshot(snapshot, category_value, stage)
+                        continue
+                    except ValueError as exc:
+                        LOG.warning(
+                            "ARR2TORR_DB_SNAPSHOT_UNUSABLE hash=%s error=%s fallback=torrserver",
+                            h, str(exc).replace("\n", " ")[:400],
+                        )
+
                 stage = "action_get"
                 verification_attempt_started = True
                 self.source_stats["action_get"] += 1
@@ -3427,6 +3642,10 @@ class SyncCoordinator:
                     "TORRENT_DEFERRED hash=%s stage=%s reason_code=%s error_type=%s reason=%s retry=next_run",
                     h, stage, reason_code, type(exc).__name__, reason,
                 )
+        if self.arr2torr_reader is not None:
+            self.arr2torr_reader.close()
+            self.arr2torr_reader = None
+
         # Keep still-listed deferred items; prune only confirmed disappearances.
         self.source_inventory_hashes = {h for _, h in inventory}
         for cached_hash in list(self.source_cache_records):
@@ -3674,12 +3893,15 @@ class SyncCoordinator:
                 )
                 elapsed = time.monotonic() - started
                 LOG.info(
-                    "DONE torrents=%d quality_ready=%d quality_unresolved=0 created=0 updated=0 unchanged=%d failed=0 nfo_reused=0 outputs=%s source_requests=list:%d,get:%d,playlist:%d,polls:%d cache_hits=%d cache_misses=%d list_embedded=%d list_file_stats=%d fast_path=true elapsed=%.2fs",
+                    "DONE torrents=%d quality_ready=%d quality_unresolved=0 created=0 updated=0 unchanged=%d failed=0 nfo_reused=0 outputs=%s source_requests=list:%d,get:%d,playlist:%d,polls:%d cache_hits=%d cache_misses=%d list_embedded=%d list_file_stats=%d arr2torr_db_hits=%d arr2torr_db_misses=%d arr2torr_db_invalid=%d arr2torr_db_errors=%d fast_path=true elapsed=%.2fs",
                     len(snapshot_map), len(expected_hashes), unchanged, enabled_names,
                     self.source_stats.get("action_list", 0), self.source_stats.get("action_get", 0),
                     self.source_stats.get("playlist_loads", 0), self.source_stats.get("metadata_poll_gets", 0),
                     self.source_stats.get("source_cache_hits", 0), self.source_stats.get("source_cache_misses", 0),
-                    self.source_stats.get("list_embedded", 0), self.source_stats.get("list_file_stats", 0), elapsed,
+                    self.source_stats.get("list_embedded", 0), self.source_stats.get("list_file_stats", 0),
+                    self.source_stats.get("arr2torr_db_hits", 0), self.source_stats.get("arr2torr_db_misses", 0),
+                    self.source_stats.get("arr2torr_db_invalid", 0), self.source_stats.get("arr2torr_db_errors", 0),
+                    elapsed,
                 )
                 return 0
             if self.source_projection_signature == current_signature:
@@ -3785,13 +4007,16 @@ class SyncCoordinator:
 
         elapsed = time.monotonic() - started
         LOG.info(
-            "DONE torrents=%d quality_ready=%d quality_unresolved=%d created=%d updated=%d unchanged=%d failed=%d nfo_reused=%d outputs=%s source_requests=list:%d,get:%d,playlist:%d,polls:%d cache_hits=%d cache_misses=%d list_embedded=%d list_file_stats=%d fast_path=false elapsed=%.2fs",
+            "DONE torrents=%d quality_ready=%d quality_unresolved=%d created=%d updated=%d unchanged=%d failed=%d nfo_reused=%d outputs=%s source_requests=list:%d,get:%d,playlist:%d,polls:%d cache_hits=%d cache_misses=%d list_embedded=%d list_file_stats=%d arr2torr_db_hits=%d arr2torr_db_misses=%d arr2torr_db_invalid=%d arr2torr_db_errors=%d fast_path=false elapsed=%.2fs",
             len(snapshot_map) + len(deferred_hashes), len(quality_ready), unresolved + len(deferred_hashes), totals["created"], totals["updated"], totals["unchanged"], totals["failed"],
             resolver.stats["nfo_reused"], enabled_names,
             self.source_stats.get("action_list", 0), self.source_stats.get("action_get", 0),
             self.source_stats.get("playlist_loads", 0), self.source_stats.get("metadata_poll_gets", 0),
             self.source_stats.get("source_cache_hits", 0), self.source_stats.get("source_cache_misses", 0),
-            self.source_stats.get("list_embedded", 0), self.source_stats.get("list_file_stats", 0), elapsed,
+            self.source_stats.get("list_embedded", 0), self.source_stats.get("list_file_stats", 0),
+            self.source_stats.get("arr2torr_db_hits", 0), self.source_stats.get("arr2torr_db_misses", 0),
+            self.source_stats.get("arr2torr_db_invalid", 0), self.source_stats.get("arr2torr_db_errors", 0),
+            elapsed,
         )
         return 0
 
@@ -3812,12 +4037,16 @@ def load_config(path: Path) -> dict[str, Any]:
     ts = raw.get("torrserver", {})
     outputs = raw.get("outputs", {})
     sync = raw.get("sync", {})
+    arr2torr = raw.get("arr2torr", {})
     logging_cfg = raw.get("logging", {})
     url = str(ts.get("url", "")).strip().rstrip("/")
     if not url:
         raise ValueError("[torrserver].url is required")
     if not url.startswith(("http://", "https://")):
         raise ValueError("[torrserver].url must start with http:// or https://")
+    if not isinstance(arr2torr, dict):
+        raise ValueError("[arr2torr] must be a table")
+    arr2torr_database_path = str(arr2torr.get("database_path", "") or "").strip()
 
     normalized = []
     exts = sync.get("video_extensions", sorted(VIDEO_EXTENSIONS))
@@ -3890,6 +4119,9 @@ def load_config(path: Path) -> dict[str, Any]:
             "metadata_poll_sec": float(ts.get("metadata_poll_sec", 0.5)),
         },
         "outputs": normalized_outputs,
+        "arr2torr": {
+            "database_path": str(Path(arr2torr_database_path).expanduser()) if arr2torr_database_path else "",
+        },
         "sync": {
             "tv_unmatched_season": int(sync.get("tv_unmatched_season", 0)),
             "video_extensions": normalized_extensions,

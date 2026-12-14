@@ -839,3 +839,59 @@ This follow-up is intentionally **non-blocking for v1.4.15**: the released v1.4.
 - [x] After the second timer run, torr2strm.timer remained enabled/active and torr2strm.service was inactive/dead with Result=success. Its next monotonic timer trigger was correctly scheduled after service completion.
 - [x] The same five no-playable-video QUALITY_SKIP records appeared in each real run. These are deterministic media-inventory skips, not FileStats acquisition failures; no retry-wait, per-torrent deferred error, or terminal FileStats verification was observed in these runs.
 - [x] Manifest schema v5, NFO format v3 and source-cache v1 were preserved. No clean rebuild, output-root deletion or schema migration was required.
+
+
+## Phase 24 — Reuse immutable FileStats from arr2torr SQLite (v1.4.20)
+
+**Status: installed and production-accepted on reference MINI-Ubuntu on 2026-12-14; stable publication is pending merge of PR #27 and the automated release workflow.** The agreed objective is to let torr2strm reuse the validated file inventory already captured by arr2torr, avoiding repeated TorrServer metadata activation for DB-only torrents. This phase changes only torr2strm; the arr2torr schema and runtime behavior are not modified.
+
+### Problem and existing contracts
+
+- arr2torr stores exact, ordered TorrServer FileStats in the shared SQLite table torrent_file_stats. Its current schema version is 1; the record contains hash, schema_version, files_json, files_sha256 and captured_at.
+- files_json is a compact JSON array of {id, path, length} objects. Array position is the original zero-based TorrServer FileStats order used by Kodi/Elementum oindex.
+- arr2torr calculates SHA-256 over the exact UTF-8 bytes of the stored files_json. No new table, API, export file or arr2torr migration is required.
+- torr2strm v1.4.19 already prefers FileStats embedded in current action=list and maintains its own versioned source_cache.json. Only a torrent missing a valid inventory from both sources needs an additional lookup before the expensive TorrServer action=get /playlist path.
+
+### Agreed behavior
+
+1. Add an optional [arr2torr].database_path setting. An omitted or empty path disables the integration and preserves the existing standalone behavior. The reference-host path is /var/lib/torr-arr-importer/state.db.
+2. Open the database using SQLite read-only URI mode and PRAGMA query_only=ON. Use short bounded SQLite waits. Do not initialize, migrate, checkpoint, write, delete, lock administratively, or otherwise mutate arr2torr state.
+3. Preserve the source priority:
+   - valid embedded FileStats in the current TorrServer action=list item;
+   - valid top-level FileStats in the current action=list item;
+   - valid local torr2strm source-cache entry;
+   - valid matching row in arr2torr torrent_file_stats;
+   - existing TorrServer action=get → /playlist → refreshed action=get fallback.
+4. Query arr2torr only for a hash still present in the successful current TorrServer inventory and missing valid FileStats from the preceding sources. arr2torr database membership must never establish torrent membership or resurrect a torrent.
+5. Validate the returned row before use: exact hash, supported FileStats schema version 1, well-formed non-empty JSON array, SHA-256 over the exact stored JSON text, positive unique file IDs, safe unique relative paths, and non-negative integer lengths. Preserve array order without sorting.
+6. Build the ordinary TorrentSnapshot using mutable title, category, custom metadata, IDs and magnet from the current action=list item. arr2torr supplies only immutable FileStats; it is not a metadata source.
+7. After a successful arr2torr hit, write the inventory through the existing source_cache.json path and format. The next run should use the local cache without consulting either SQLite or TorrServer detail endpoints.
+8. Missing rows, invalid rows, unsupported schema versions, inaccessible databases, SQLite busy/errors and read-only/WAL access failures must fall back to the existing TorrServer path. SQLite errors do not themselves count as a FileStats verification attempt. Never delete or alter the database to recover.
+9. Add source diagnostics: arr2torr_db_hits, arr2torr_db_misses, arr2torr_db_invalid, and arr2torr_db_errors. Do not log full file inventories or mutable payloads.
+10. Keep the existing source-cache v1, manifest v5, NFO v3, TorrServer membership/disappearance rules, output behavior, and reverse-deletion contract unchanged.
+
+### Implementation tasks
+
+- [x] Add optional configuration parsing and a read-only SQLite reader for the arr2torr v1 FileStats contract.
+- [x] Add checksum, schema-version, hash, file-ID, path, length and source-order validation.
+- [x] Insert arr2torr lookup after current list FileStats and local source-cache lookup, before the TorrServer detail fallback.
+- [x] Persist successful shared-database hits through the existing local source cache.
+- [x] Add per-run hit/miss/invalid/error counters and structured fallback diagnostics.
+- [x] Add automated tests for successful reuse, local-cache warm-up, read-only access, source precedence, missing row, invalid checksum, unsupported schema, database-unavailable fallback and the no-resurrection membership boundary.
+- [x] Complete code review and GitHub Actions CI on Python 3.13; local Python 3.14 compilation and all 83 tests also pass.
+- [x] Install v1.4.20 on reference MINI-Ubuntu and configure the optional read-only arr2torr DB path. The installed `/opt/torr2strm/torr2strm.py` has the same Git blob as the reviewed v1.4.20 branch source; the existing arr2torr database and schema were not modified.
+- [x] Complete read-only reference-host preflight against the actual arr2torr database and one eligible live TorrServer inventory item (2026-12-14): query_only=1, 94 rows, schema version 1, sample checksum/structure valid, one real current TorrServer item materialized from SQLite, with zero action=get and /playlist calls.
+- [x] Complete live production acceptance during the 2026-12-14 stress test: multiple new hashes entered through the normal Arr workflow; successful FileStats were imported and consumed by torr2strm; SQLite hits warmed the local cache; the representative run required zero `action=get`, `/playlist` or metadata-poll requests.
+- [x] Verify the steady-state path: the next unchanged-inventory run entered `FAST_PATH=true` with 4458 cache hits, zero cache misses, zero TorrServer detail requests, and zero arr2torr SQLite hits/errors. The timer remained enabled/active.
+- [x] Automated regressions cover missing/invalid-row fallback, incompatible schema, unavailable DB, source precedence, and no-resurrection membership behavior. Live fallback faults were not injected into the production database.
+- [ ] Publish only through the documented main-branch release workflow after the reviewed PR is merged.
+
+### Exit criteria
+
+- A listed hash present only in arr2torr SQLite is materialized without TorrServer action=get or /playlist.
+- Its resulting FileStats preserve every file ID, path, length and original array order, including non-video entries.
+- Current TorrServer title/category/custom metadata remain authoritative even when different from the values associated with the Arr history record.
+- A successful lookup warms local source_cache.json; the next run is independent of arr2torr and has zero additional detail requests for that hash.
+- Missing/corrupt/incompatible/unavailable SQLite data safely falls back to TorrServer and does not change existing verification/retry semantics.
+- The arr2torr database bytes and schema remain unchanged; no arr2torr code, schema, timer, or configuration is modified.
+- All existing and new tests pass. Manifest v5, NFO v3 and source-cache v1 remain unchanged.

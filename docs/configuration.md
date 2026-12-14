@@ -3,7 +3,7 @@
 Production file: `/etc/torr2strm/config.toml`.
 Example shipped with the repository: [`etc/config.toml.example`](../etc/config.toml.example).
 
-`torr2strm` reads one TOML file at startup. Unknown tables such as a legacy `[jacred]` section are ignored; v1.4.19 has no external-source settings or network lookup flags. Unknown keys do not provide additional features unless the program explicitly reads them.
+torr2strm reads one TOML file at startup. Legacy jacred and quality tables remain ignored. The optional arr2torr table is a local, read-only SQLite integration; it adds no network lookup. Unknown keys do not provide additional features unless the program explicitly reads them.
 
 ## Complete parameter map
 
@@ -17,7 +17,15 @@ Example shipped with the repository: [`etc/config.toml.example`](../etc/config.t
 | `metadata_wait_sec` | `10` | Maximum time allowed to wait for torrent metadata/FileStats to become available. |
 | `metadata_poll_sec` | `0.5` | Polling interval while waiting for metadata. |
 
-torr2strm obtains the torrent list and file inventory from TorrServer. It does not use a local media-directory scan as the source of truth.
+torr2strm obtains current torrent membership and mutable metadata from TorrServer. FileStats are taken from the current list response, its local source cache, or the optional read-only arr2torr database before TorrServer detail retrieval. It does not use a local media-directory scan as the source of truth.
+
+### [arr2torr]
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| database_path | empty (disabled) | Optional path to arr2torr's shared SQLite state database. On the reference mini-PC: /var/lib/torr-arr-importer/state.db. The reader uses SQLite read-only mode and only queries torrent_file_stats; it never creates, migrates or writes the database. Leave empty to preserve standalone behavior. |
+
+The lookup is reached only after the current TorrServer action=list item and the local torr2strm source cache both lack valid FileStats. Current TorrServer inventory and mutable metadata remain authoritative. Valid rows are checked against arr2torr FileStats schema version 1 and the stored SHA-256. Missing, invalid, busy or inaccessible database data falls back to TorrServer.
 
 ### `[outputs.jellyfin]` and `[outputs.kodi]`
 
@@ -38,7 +46,7 @@ Jellyfin is the authoritative/read-write output. Kodi/Elementum is read-only: de
 | `tv_unmatched_season` | `0` | Season number used when a TV file's season cannot be inferred from its path/title. `0` corresponds to Specials-style season semantics. |
 | `video_extensions` | See `etc/config.toml.example` | List of file extensions eligible for video STRM generation and cached-NFO lookup. Extensions may be written with or without the leading dot. Audio, subtitle and image files do not get their own video STRM. |
 | `source_cache_path` | `/var/lib/torr2strm/source_cache.json` | Private persistent cache of complete TorrServer FileStats inventories, keyed by full infohash. Only immutable file IDs, relative paths, lengths and original order are cached; mutable title/category/custom metadata are refreshed from `action=list` each run. The cache is disposable and rebuilt on misses or validation failures. |
-| `max_torrents_missing_filestats_per_run` | `75` | Maximum number of torrents per run for which valid FileStats are absent from both the current `action=list` item and the local source cache. Cache hits and valid list-embedded FileStats are never limited. The first eligible torrents are selected in the order returned by TorrServer `action=list`. A successful acquisition stores FileStats, so the torrent leaves the queue automatically; a failed acquisition is retried in the next run. `0` disables the cap. The full inventory is still retrieved every run. |
+| max_torrents_missing_filestats_per_run | 75 | Maximum number of torrents per run for which valid FileStats are absent from the current action=list item, local source cache and configured arr2torr database. Valid FileStats from any of those sources are never limited. The first eligible TorrServer acquisitions are selected in action=list order. A successful acquisition is cached and leaves the queue automatically; an unsuccessful acquisition is retried in the next run. Set to 0 for no cap. |
 
 ### Quality decision rules
 
@@ -104,6 +112,9 @@ timeout_sec = 20
 remove_timeout_sec = 60
 metadata_wait_sec = 10
 metadata_poll_sec = 0.5
+
+[arr2torr]
+database_path = "/var/lib/torr-arr-importer/state.db"
 
 [outputs.jellyfin]
 root = "/mnt/torr2strm-media"

@@ -27,6 +27,11 @@ root = "/mnt/torr2strm-media-kodi"
 manifest = ".torr2strm/manifest.json"
 enabled = true
 
+[arr2torr]
+# Optional read-only source of validated FileStats captured by arr2torr.
+# Leave empty to disable the shared SQLite lookup.
+database_path = "/var/lib/torr-arr-importer/state.db"
+
 [sync]
 # Persistent source-file inventory cache. Only immutable FileStats are stored.
 source_cache_path = "/var/lib/torr2strm/source_cache.json"
