@@ -1,11 +1,12 @@
 # Current state
 
-## Release candidate and production acceptance
+## Current stable release and production acceptance
 
-Target version: **v1.4.20**. Production acceptance is complete; automatic stable publication follows the merge of PR #27.
+Current stable version: **v1.4.20**, published on 2026-12-14 through the documented GitHub Actions workflow.
 
 - Branch: `feature/arr2torr-filestats-sqlite-v1.4.20`, based on main commit `bb9a94c`.
-- PR: https://github.com/evgendman/torr2strm/pull/27 (release-preparation PR; its merge updates `RELEASE_VERSION` and triggers the documented GitHub Actions release workflow).
+- Merged PR: https://github.com/evgendman/torr2strm/pull/27.
+- Merge/tag commit: `c403c1c99b625c2edeea6f91947010ecc92e55bd`.
 - Phase 24 adds optional, read-only reuse of arr2torr `torrent_file_stats`; the installed source at `/opt/torr2strm/torr2strm.py` matches the PR branch blob exactly.
 - The production configuration contains `[arr2torr].database_path = "/var/lib/torr-arr-importer/state.db"`. The reader uses SQLite read-only mode and `PRAGMA query_only=ON`; arr2torr code, schema, timer and DB contents were not changed.
 - GitHub Actions CI on Python 3.13 and local Python 3.14 compilation passed; all 83 tests passed.
@@ -15,9 +16,19 @@ Target version: **v1.4.20**. Production acceptance is complete; automatic stable
 - Next unchanged-inventory run (15:17 +05): `FAST_PATH=true`, elapsed 19.53s, `get=0,playlist=0,polls=0`, 4458 cache hits, zero cache misses, and zero arr2torr DB hits/misses/invalid/errors.
 - The timer remained enabled/active. Existing output trees, manifests, FileStats source cache and TorrServer inventory were preserved; no clean rebuild or schema migration was performed.
 
-## Previous stable release
+## Stable publication — v1.4.20
 
-Current stable version: **v1.4.19**.
+- GitHub Release: https://github.com/evgendman/torr2strm/releases/tag/v1.4.20
+- Tag: `v1.4.20`
+- Tag/main commit: `c403c1c99b625c2edeea6f91947010ecc92e55bd`
+- Published: 2026-12-14
+- Main-branch CI and release workflow: passed.
+- Assets: `torr2strm-v1.4.20.tar.gz` and `SHA256SUMS`; both are attached to the GitHub Release.
+- PR #27 was merged; the tag was created by the automatic release workflow, not manually.
+
+## Previous stable release — v1.4.19
+
+Superseded by v1.4.20; retained as historical release record.
 
 - GitHub Release: https://github.com/evgendman/torr2strm/releases/tag/v1.4.19
 - Tag: v1.4.19
