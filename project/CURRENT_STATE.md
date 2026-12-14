@@ -8,8 +8,8 @@ Target version: **v1.4.20** (not released or deployed).
 - Phase 24 adds optional, read-only reuse of arr2torr torrent_file_stats.
 - Initial implementation and integration tests are present; all 83 tests pass locally on Python 3.14.4. GitHub Actions CI on Python 3.13 passed for draft PR #27 (compile and test jobs).
 - Draft PR: https://github.com/evgendman/torr2strm/pull/27; commit aa29a3fa5f123f01b0514811b113993312caedfc. Not merged.
-- Read-only live preflight against the production arr2torr SQLite database is pending a user-run sudo diagnostic.
-- Production configuration, installed executable, output trees, manifests, source cache, TorrServer inventory and systemd timer have not been changed.
+- Read-only live preflight passed on 2026-12-14 against /var/lib/torr-arr-importer/state.db: query_only=1, 94 rows, schema version 1; SHA-256 and sample FileStats validation passed. One eligible live TorrServer item produced a candidate TorrentSnapshot from SQLite with zero action=get and /playlist calls. The selected sample contained one file; multi-file source-order preservation is additionally covered by the three-file automated regression. Full log: /tmp/torr2strm-v1.4.20/arr2torr-preflight.log.
+- Production remains on v1.4.19; torr2strm.timer is enabled/active and torr2strm.service is inactive after successful prior runs. No production config, executable, output tree, manifest, source cache, TorrServer inventory, arr2torr database, or timer state was changed by this candidate/preflight.
 
 
 ## Stable release
