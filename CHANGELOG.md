@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.4.22
+
+**Unreleased candidate — implementation prepared on feature/phase25-26-v1.4.22; not yet published or installed.**
+
+- Persist deterministic no_playable_video_files terminal classifications in the existing source-cache v1, keyed by full infohash and guarded by fingerprints of the complete validated FileStats inventory, normalized video-extension policy and classifier revision.
+- Reuse a matching terminal skip without rescanning its FileStats for playable video, repeating quality/NFO preparation, or emitting repeated QUALITY_SKIP errors. Report quality_terminal_skipped separately; exclude deterministic skips from quality_unresolved and failed.
+- Include a deterministic digest of the terminal-skip map in the inventory projection signature, so a missing or invalidated terminal record forces full reconciliation instead of silently bypassing classification.
+- Commit a terminal marker only after all enabled output manifests relinquish the hash and previously managed files are confirmed absent or still legitimately shared. A failed cleanup does not establish a reusable projection signature, so the next run retries reconciliation.
+- Prune terminal markers only after a successful authoritative action=list confirms source disappearance. Preserve markers and managed output for still-listed items whose FileStats are temporarily unavailable or deferred.
+- Reuse a saved managed-file fingerprint for unchanged STRM and per-item NFO files during the FAST_PATH integrity gate. The fingerprint binds output root/filesystem type, relative path, file role, expected content digest, device, inode, mode, size, mtime_ns and ctime_ns.
+- Seed fingerprints only from files whose expected content was already read and confirmed unchanged by the output runner or the FAST_PATH content verifier. Newly created/replaced files receive one full content check before stat-only reuse begins.
+- Restrict stat-only reuse to known local filesystems with reliable metadata semantics. Missing, malformed, changed or unsupported fingerprints fall back to the existing full content read/comparison. Shared series-level tvshow.nfo checks remain on the full-read path.
+- Persist both optional state maps atomically in source-cache v1. Keep manifest v5, NFO v3, TorrServer membership, arr2torr integration, output layout and reverse-deletion behavior unchanged.
+- Add regression tests for policy/inventory invalidation, alternate releases, disappearance/deferred preservation, cleanup-confirmation failure, unchanged stat hits, same-size modification, atomic replacement, malformed state, unsupported filesystems and expected-content binding.
+
+**Local validation:** Python compilation and all 105 tests pass on Python 3.14.4. GitHub PR #28 CI passed on 2026-12-14 using Python 3.13; reference-host acceptance is pending. No production installation, timer, config, manifest, output tree, TorrServer inventory or arr2torr database was changed.
+
 ## 1.4.20
 
 **Stable release published on 2026-12-14** as [GitHub Release v1.4.20](https://github.com/evgendman/torr2strm/releases/tag/v1.4.20). Tag target: `c403c1c99b625c2edeea6f91947010ecc92e55bd`. Main-branch CI and the release workflow passed; the release archive and SHA256SUMS were uploaded.

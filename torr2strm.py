@@ -38,7 +38,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass, replace
 from typing import Any
 
-VERSION = "1.4.20"
+VERSION = "1.4.22"
 KODI_COMPONENT_MAX_BYTES = 255
 MANIFEST_VERSION = 5
 NFO_FORMAT_VERSION = 3
@@ -1709,6 +1709,207 @@ def write_manifest_if_changed(path: Path, data: dict[str, Any]) -> bool:
 
 SOURCE_CACHE_VERSION = 1
 MAX_FILESTATS_VERIFICATION_ATTEMPTS = 3
+QUALITY_TERMINAL_CLASSIFIER_REVISION = 1
+MANAGED_OUTPUT_FINGERPRINT_VERSION = 1
+_MANAGED_OUTPUT_FINGERPRINT_FS_TYPES = {"ext2", "ext3", "ext4", "xfs", "btrfs", "f2fs", "zfs"}
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_INFOHASH_RE = re.compile(r"^[0-9a-f]{40}$")
+
+
+def normalized_video_extensions(extensions: Any) -> list[str]:
+    """Return a deterministic normalized list matching the is_video policy."""
+    if not isinstance(extensions, (set, list, tuple)):
+        return []
+    normalized = set()
+    for value in extensions:
+        extension = str(value).strip().lower()
+        if extension and not extension.startswith("."):
+            extension = "." + extension
+        if extension:
+            normalized.add(extension)
+    return sorted(normalized)
+
+
+def quality_terminal_policy_fingerprint(extensions: Any) -> str:
+    payload = {
+        "classifier_revision": QUALITY_TERMINAL_CLASSIFIER_REVISION,
+        "video_extensions": normalized_video_extensions(extensions),
+    }
+    encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return sha256_text(encoded)
+
+
+def quality_terminal_skip_record(snapshot: TorrentSnapshot, policy_fingerprint: str) -> dict[str, Any]:
+    """Fingerprint a validated full FileStats inventory and the video classifier policy."""
+    inventory = source_cache_record(snapshot)
+    return {
+        "reason": "no_playable_video_files",
+        "files_sha256": inventory["files_sha256"],
+        "policy_sha256": policy_fingerprint,
+        "classifier_revision": QUALITY_TERMINAL_CLASSIFIER_REVISION,
+    }
+
+
+def quality_terminal_skip_matches(
+    record: Any,
+    snapshot: TorrentSnapshot,
+    policy_fingerprint: str,
+) -> bool:
+    if not isinstance(record, dict):
+        return False
+    current = quality_terminal_skip_record(snapshot, policy_fingerprint)
+    return all(record.get(key) == value for key, value in current.items())
+
+
+def _sanitize_quality_terminal_skips(raw: Any) -> tuple[dict[str, dict[str, Any]], set[str], bool]:
+    """Ignore malformed per-hash terminal records without discarding FileStats cache data."""
+    if raw is None:
+        return {}, set(), False
+    if not isinstance(raw, dict):
+        return {}, set(), True
+    valid: dict[str, dict[str, Any]] = {}
+    invalid_hashes: set[str] = set()
+    invalid_state = False
+    for raw_hash, record in raw.items():
+        if not isinstance(raw_hash, str) or not _INFOHASH_RE.fullmatch(raw_hash.strip().lower()):
+            invalid_state = True
+            continue
+        torrent_hash = raw_hash.strip().lower()
+        if (
+            not isinstance(record, dict)
+            or record.get("reason") != "no_playable_video_files"
+            or not isinstance(record.get("files_sha256"), str)
+            or not _SHA256_RE.fullmatch(record.get("files_sha256", ""))
+            or not isinstance(record.get("policy_sha256"), str)
+            or not _SHA256_RE.fullmatch(record.get("policy_sha256", ""))
+            or isinstance(record.get("classifier_revision"), bool)
+            or not isinstance(record.get("classifier_revision"), int)
+            or record.get("classifier_revision", 0) < 1
+        ):
+            invalid_hashes.add(torrent_hash)
+            continue
+        valid[torrent_hash] = {
+            "reason": "no_playable_video_files",
+            "files_sha256": record["files_sha256"],
+            "policy_sha256": record["policy_sha256"],
+            "classifier_revision": record["classifier_revision"],
+        }
+    return valid, invalid_hashes, invalid_state
+
+
+def _sanitize_managed_output_fingerprints(raw: Any) -> dict[str, Any]:
+    """Validate optional stat-fingerprint state; malformed entries become cache misses."""
+    empty = {"version": MANAGED_OUTPUT_FINGERPRINT_VERSION, "outputs": {}}
+    if not isinstance(raw, dict) or raw.get("version") != MANAGED_OUTPUT_FINGERPRINT_VERSION:
+        return empty
+    raw_outputs = raw.get("outputs")
+    if not isinstance(raw_outputs, dict):
+        return empty
+    outputs: dict[str, Any] = {}
+    for output_name in ("jellyfin", "kodi"):
+        raw_output = raw_outputs.get(output_name)
+        if not isinstance(raw_output, dict):
+            continue
+        root = raw_output.get("root")
+        filesystem_type = raw_output.get("filesystem_type")
+        raw_files = raw_output.get("files")
+        if (
+            not isinstance(root, str)
+            or not root
+            or filesystem_type not in _MANAGED_OUTPUT_FINGERPRINT_FS_TYPES
+            or not isinstance(raw_files, dict)
+        ):
+            continue
+        files: dict[str, Any] = {}
+        for rel_path, raw_record in raw_files.items():
+            if not isinstance(rel_path, str) or not rel_path or "\\" in rel_path:
+                continue
+            parsed = PurePosixPath(rel_path)
+            if parsed.is_absolute() or any(part in {"", ".", ".."} for part in parsed.parts):
+                continue
+            if not isinstance(raw_record, dict):
+                continue
+            role = raw_record.get("role")
+            expected_sha256 = raw_record.get("expected_sha256")
+            raw_stat = raw_record.get("stat")
+            if role not in {"strm", "item_nfo"}:
+                continue
+            if not isinstance(expected_sha256, str) or not _SHA256_RE.fullmatch(expected_sha256):
+                continue
+            if not isinstance(raw_stat, list) or len(raw_stat) != 6:
+                continue
+            if any(isinstance(value, bool) or not isinstance(value, int) or value < 0 for value in raw_stat):
+                continue
+            if raw_stat[1] == 0:
+                continue
+            files[parsed.as_posix()] = {
+                "role": role,
+                "expected_sha256": expected_sha256,
+                "stat": list(raw_stat),
+            }
+        outputs[output_name] = {
+            "root": root,
+            "filesystem_type": filesystem_type,
+            "files": files,
+        }
+    return {"version": MANAGED_OUTPUT_FINGERPRINT_VERSION, "outputs": outputs}
+
+
+def _filesystem_type_for_path(path: Path) -> str | None:
+    """Return the mounted filesystem type for a path on Linux, when discoverable."""
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        resolved = path.resolve()
+        mountinfo = Path("/proc/self/mountinfo").read_text(encoding="utf-8")
+    except (OSError, RuntimeError):
+        return None
+
+    best_depth = -1
+    best_type = None
+    for line in mountinfo.splitlines():
+        fields = line.split()
+        try:
+            separator = fields.index("-")
+            mount_point_text = fields[4]
+            filesystem_type = fields[separator + 1]
+        except (ValueError, IndexError):
+            continue
+        mount_point_text = (
+            mount_point_text.replace("\\040", " ")
+            .replace("\\011", "\t")
+            .replace("\\134", "\\")
+        )
+        mount_point = Path(mount_point_text)
+        if resolved == mount_point or mount_point in resolved.parents:
+            depth = len(mount_point.parts)
+            if depth >= best_depth:
+                best_depth = depth
+                best_type = filesystem_type
+    return best_type
+
+
+def _managed_output_file_stat_fingerprint(path: Path) -> list[int] | None:
+    """Capture a stable stat tuple for a regular, correctly permissioned managed file."""
+    try:
+        metadata = path.lstat()
+        if not stat.S_ISREG(metadata.st_mode) or (metadata.st_mode & 0o777) != 0o666:
+            return None
+        values = [
+            metadata.st_dev,
+            metadata.st_ino,
+            metadata.st_mode,
+            metadata.st_size,
+            metadata.st_mtime_ns,
+            metadata.st_ctime_ns,
+        ]
+    except (AttributeError, OSError):
+        return None
+    if any(isinstance(value, bool) or not isinstance(value, int) or value < 0 for value in values):
+        return None
+    if values[1] == 0:
+        return None
+    return values
 
 
 def source_cache_record(snapshot: TorrentSnapshot) -> dict[str, Any]:
@@ -1910,6 +2111,13 @@ def _empty_source_cache(torrserver_url: str) -> dict[str, Any]:
         "torrents": {},
         "projection_signature": None,
         "filestats_verification": {},
+        "quality_terminal_skips": {},
+        "managed_output_fingerprints": {
+            "version": MANAGED_OUTPUT_FINGERPRINT_VERSION,
+            "outputs": {},
+        },
+        "quality_terminal_skips_invalid_hashes": set(),
+        "quality_terminal_skips_invalid_state": False,
     }
 
 
@@ -1972,12 +2180,24 @@ def load_source_cache(path: Path, torrserver_url: str) -> dict[str, Any]:
                 "last_error": last_error,
             }
 
+    quality_terminal_skips, invalid_terminal_hashes, invalid_terminal_state = (
+        _sanitize_quality_terminal_skips(data.get("quality_terminal_skips"))
+    )
+    managed_output_fingerprints = _sanitize_managed_output_fingerprints(
+        data.get("managed_output_fingerprints")
+    )
+
     return {
         "version": SOURCE_CACHE_VERSION,
         "torrserver_url": torrserver_url,
         "torrents": torrents,
         "projection_signature": projection_signature,
         "filestats_verification": filestats_verification,
+        "quality_terminal_skips": quality_terminal_skips,
+        "managed_output_fingerprints": managed_output_fingerprints,
+        # These two values are in-memory load diagnostics, never serialized.
+        "quality_terminal_skips_invalid_hashes": invalid_terminal_hashes,
+        "quality_terminal_skips_invalid_state": invalid_terminal_state,
     }
 
 
@@ -2176,6 +2396,8 @@ class OutputRunner:
         self.kodi_display_title_by_hash: dict[str, str] = {}
         self.kodi_identity_by_hash: dict[str, str | None] = {}
         self.kodi_hash_by_torrent: dict[str, str] = {}
+        self.fingerprint_filesystem_type: str | None = None
+        self.verified_managed_output_fingerprints: dict[str, dict[str, Any]] = {}
 
     def _root_marker(self) -> Path:
         return self.manifest_path.parent / "root.marker"
@@ -2216,6 +2438,7 @@ class OutputRunner:
         _chmod_if_needed(self.root, 0o777)
         self.manifest_path.parent.mkdir(parents=True, exist_ok=True)
         _chmod_if_needed(self.manifest_path.parent, 0o777)
+        self.fingerprint_filesystem_type = _filesystem_type_for_path(self.root)
 
     def _assert_no_symlink(self, path: Path) -> None:
         try:
@@ -2331,18 +2554,51 @@ class OutputRunner:
         LOG.info("KODI_URI hash=%s mode=%s magnet=%s oindex=%s", snap.hash, self.spec.name, source, file.order if file is not None else "torrent")
         return url
 
+    def _remember_verified_output_file(
+        self,
+        path: Path,
+        rel_path: str,
+        role: str,
+        expected_sha256: str,
+        before_stat: list[int] | None,
+    ) -> None:
+        """Remember only a file that matched its expected content during this sync."""
+        if (
+            self.dry_run
+            or self.fingerprint_filesystem_type not in _MANAGED_OUTPUT_FINGERPRINT_FS_TYPES
+            or before_stat is None
+        ):
+            return
+        after_stat = _managed_output_file_stat_fingerprint(path)
+        if after_stat is None or after_stat != before_stat:
+            return
+        self.verified_managed_output_fingerprints[rel_path] = {
+            "role": role,
+            "expected_sha256": expected_sha256,
+            "stat": after_stat,
+        }
+
     def _write_strm(self, path: Path, content: str, h: str, source_path: str, rel_path: str) -> None:
+        self._assert_no_symlink(path)
         if path.exists():
             if path.is_dir():
                 LOG.error("ERROR output=%s hash=%s destination=%s reason=destination_is_directory", self.spec.name, h, rel_path)
                 return
+            before_stat = (
+                _managed_output_file_stat_fingerprint(path)
+                if self.fingerprint_filesystem_type in _MANAGED_OUTPUT_FINGERPRINT_FS_TYPES
+                else None
+            )
             try:
                 old = path.read_text(encoding="utf-8")
-            except UnicodeDecodeError:
+            except (OSError, UnicodeDecodeError):
                 old = None
             if old == content:
                 if not self.dry_run:
                     _chmod_if_needed(path, 0o666)
+                    self._remember_verified_output_file(
+                        path, rel_path, "strm", sha256_text(content), before_stat,
+                    )
                 return
             if self.dry_run:
                 LOG.info("DRY-RUN UPDATE output=%s hash=%s source=%s destination=%s reason=url_changed", self.spec.name, h, source_path, rel_path)
@@ -2357,17 +2613,27 @@ class OutputRunner:
         LOG.info("CREATE output=%s hash=%s source=%s destination=%s reason=missing", self.spec.name, h, source_path, rel_path)
 
     def _write_nfo(self, path: Path, content: str, h: str, source_path: str, rel_path: str) -> None:
+        self._assert_no_symlink(path)
         if path.exists():
             if path.is_dir():
                 LOG.error("ERROR_NFO output=%s hash=%s destination=%s reason=destination_is_directory", self.spec.name, h, rel_path)
                 return
+            before_stat = (
+                _managed_output_file_stat_fingerprint(path)
+                if self.fingerprint_filesystem_type in _MANAGED_OUTPUT_FINGERPRINT_FS_TYPES
+                else None
+            )
             try:
                 old = path.read_text(encoding="utf-8")
-            except UnicodeDecodeError:
+            except (OSError, UnicodeDecodeError):
                 old = None
             if old is not None and nfo_content_matches(old, content):
                 if not self.dry_run:
                     _chmod_if_needed(path, 0o666)
+                    if path.name.casefold() != "tvshow.nfo":
+                        self._remember_verified_output_file(
+                            path, rel_path, "item_nfo", sha256_text(old), before_stat,
+                        )
                 return
             if self.dry_run:
                 LOG.info("DRY-RUN NFO_UPDATE output=%s hash=%s source=%s destination=%s", self.spec.name, h, source_path, rel_path)
@@ -3116,11 +3382,21 @@ class OutputRunner:
         for rel in sorted(old_paths - new_paths, key=lambda p: (p.count("/"), p), reverse=True):
             path = safe_join(self.root, *PurePosixPath(rel).parts)
             self._assert_no_symlink(path)
-            if path.is_file():
+            if path.exists() or path.is_symlink():
+                if not path.is_file():
+                    raise RuntimeError(f"managed Kodi path is not a regular file during cleanup: {rel}")
                 if self.dry_run:
                     LOG.info("DRY-RUN KODI_REMOVE_MANAGED_FILE path=%s reason=unreferenced_after_sync", rel)
                 else:
-                    path.unlink()
+                    try:
+                        path.unlink()
+                    except OSError as exc:
+                        LOG.error(
+                            "KODI_REMOVE_MANAGED_FILE_FAILED path=%s error=%s",
+                            rel,
+                            str(exc).replace("\\n", " ")[:400],
+                        )
+                        raise RuntimeError(f"failed to remove managed Kodi file: {rel}") from exc
                     LOG.info("KODI_REMOVE_MANAGED_FILE path=%s reason=unreferenced_after_sync", rel)
             # Prune empty parents but never remove the output root or state dir.
             parent = path.parent
@@ -3150,6 +3426,7 @@ class OutputRunner:
         naming_snapshots: dict[str, TorrentSnapshot] | None = None,
     ) -> tuple[int, int, int, int]:
         deferred_hashes = deferred_hashes or set()
+        self.verified_managed_output_fingerprints = {}
         self.prepare_root()
         if self.spec.name == "kodi":
             self._prepare_kodi_components(snapshots, naming_snapshots=naming_snapshots)
@@ -3242,7 +3519,15 @@ class SyncCoordinator:
         self.source_projection_signature: str | None = None
         self.source_inventory_hashes: set[str] = set()
         self.filestats_verification: dict[str, dict[str, Any]] = {}
+        self.quality_terminal_skips: dict[str, dict[str, Any]] = {}
+        self.quality_terminal_skips_invalid_hashes: set[str] = set()
+        self.quality_terminal_skips_invalid_state = False
+        self.managed_output_fingerprints: dict[str, Any] = {
+            "version": MANAGED_OUTPUT_FINGERPRINT_VERSION,
+            "outputs": {},
+        }
         self.source_stats: dict[str, int] = {}
+        self.integrity_stats: dict[str, int] = {}
         self.outputs: list[OutputRunner] = []
         for name in ("jellyfin", "kodi"):
             raw = cfg["outputs"][name]
@@ -3654,6 +3939,12 @@ class SyncCoordinator:
         for verification_hash in list(self.filestats_verification):
             if verification_hash not in self.source_inventory_hashes:
                 self.filestats_verification.pop(verification_hash, None)
+        # Terminal classification is pruned only after a complete successful
+        # action=list inventory has established authoritative membership.
+        for terminal_hash in list(self.quality_terminal_skips):
+            if terminal_hash not in self.source_inventory_hashes:
+                self.quality_terminal_skips.pop(terminal_hash, None)
+        self.quality_terminal_skips_invalid_hashes.intersection_update(self.source_inventory_hashes)
         return snapshots, deferred_hashes
 
     def _projection_signature(self, snapshots: dict[str, TorrentSnapshot]) -> str:
@@ -3692,8 +3983,19 @@ class SyncCoordinator:
             "nfo_format_version": NFO_FORMAT_VERSION,
             "sync": {
                 "tv_unmatched_season": self.cfg["sync"]["tv_unmatched_season"],
-                "video_extensions": sorted(self.cfg["sync"]["video_extensions"]),
+                "video_extensions": normalized_video_extensions(self.cfg["sync"]["video_extensions"]),
+                "quality_terminal_policy_sha256": quality_terminal_policy_fingerprint(
+                    self.cfg["sync"]["video_extensions"]
+                ),
             },
+            "quality_terminal_skips_sha256": sha256_text(
+                json.dumps(
+                    self.quality_terminal_skips,
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                )
+            ),
             "outputs": output_config,
             "inventory": inventory,
         }
@@ -3721,16 +4023,323 @@ class SyncCoordinator:
         except OSError:
             return False
 
+    def _persist_source_cache(self, projection_signature: str | None) -> bool:
+        cache_to_write = {
+            "version": SOURCE_CACHE_VERSION,
+            "torrserver_url": self.client.base_url,
+            "torrents": self.source_cache_records,
+            "projection_signature": projection_signature,
+            "filestats_verification": self.filestats_verification,
+            "quality_terminal_skips": self.quality_terminal_skips,
+            "managed_output_fingerprints": self.managed_output_fingerprints,
+        }
+        try:
+            changed = write_source_cache_if_changed(self.source_cache_path, cache_to_write)
+        except OSError:
+            LOG.exception("SOURCE_CACHE_WRITE_FAILED path=%s", self.source_cache_path)
+            return False
+        if changed:
+            LOG.info(
+                "SOURCE_CACHE_UPDATED path=%s torrents=%d terminal_skips=%d integrity_outputs=%d projection_signature=%s",
+                self.source_cache_path,
+                len(self.source_cache_records),
+                len(self.quality_terminal_skips),
+                len(self.managed_output_fingerprints.get("outputs", {})),
+                "set" if projection_signature else "cleared",
+            )
+        self.quality_terminal_skips_invalid_hashes.clear()
+        self.quality_terminal_skips_invalid_state = False
+        return True
+
+    def _capture_managed_output_fingerprints(self) -> None:
+        """Retain only stat records for files whose contents matched during this sync."""
+        outputs: dict[str, Any] = {}
+        for output in self.outputs:
+            filesystem_type = _filesystem_type_for_path(output.root)
+            if filesystem_type not in _MANAGED_OUTPUT_FINGERPRINT_FS_TYPES:
+                continue
+            try:
+                manifest = load_manifest(output.manifest_path, output.root)
+                records = manifest.get("torrents")
+                if not isinstance(records, dict):
+                    raise ValueError("manifest.torrents is not an object")
+
+                expected_files: dict[str, tuple[str, str]] = {}
+                ambiguous_paths: set[str] = set()
+                for record in records.values():
+                    if not isinstance(record, dict):
+                        continue
+                    managed_files = record.get("files")
+                    if not isinstance(managed_files, dict):
+                        continue
+                    for rel_strm, file_record in managed_files.items():
+                        if not isinstance(rel_strm, str) or not isinstance(file_record, dict):
+                            continue
+                        expected_url = file_record.get("url")
+                        if isinstance(expected_url, str):
+                            candidate = ("strm", sha256_text(expected_url))
+                            previous = expected_files.get(rel_strm)
+                            if previous is not None and previous != candidate:
+                                expected_files.pop(rel_strm, None)
+                                ambiguous_paths.add(rel_strm)
+                            elif rel_strm not in ambiguous_paths:
+                                expected_files[rel_strm] = candidate
+
+                        nfo_rel = file_record.get("nfo")
+                        nfo_hash = file_record.get("nfo_sha256")
+                        if (
+                            isinstance(nfo_rel, str)
+                            and isinstance(nfo_hash, str)
+                            and _SHA256_RE.fullmatch(nfo_hash)
+                        ):
+                            candidate = ("item_nfo", nfo_hash)
+                            previous = expected_files.get(nfo_rel)
+                            if previous is not None and previous != candidate:
+                                expected_files.pop(nfo_rel, None)
+                                ambiguous_paths.add(nfo_rel)
+                            elif nfo_rel not in ambiguous_paths:
+                                expected_files[nfo_rel] = candidate
+
+                # OutputRunner records only existing files whose contents were
+                # read and matched this run's expected payload. Newly created,
+                # replaced, or otherwise unverified files wait for the next
+                # FAST_PATH full-content check before acquiring a fingerprint.
+                verified = output.verified_managed_output_fingerprints
+                files: dict[str, Any] = {}
+                for rel_path, record in verified.items():
+                    expected = expected_files.get(rel_path)
+                    if (
+                        expected is None
+                        or not isinstance(record, dict)
+                        or (record.get("role"), record.get("expected_sha256")) != expected
+                    ):
+                        continue
+                    try:
+                        path = safe_join(output.root, *PurePosixPath(rel_path).parts)
+                        output._assert_no_symlink(path)
+                        current_stat = _managed_output_file_stat_fingerprint(path)
+                    except Exception:
+                        current_stat = None
+                    if current_stat is None or current_stat != record.get("stat"):
+                        continue
+                    files[rel_path] = record
+
+                outputs[output.spec.name] = {
+                    "root": str(output.root),
+                    "filesystem_type": filesystem_type,
+                    "files": files,
+                }
+            except Exception:
+                LOG.warning(
+                    "OUTPUT_INTEGRITY_FINGERPRINT_CAPTURE_FAILED output=%s; next fast-path check will read file contents",
+                    output.spec.name,
+                    exc_info=True,
+                )
+                outputs[output.spec.name] = {
+                    "root": str(output.root),
+                    "filesystem_type": filesystem_type,
+                    "files": {},
+                }
+        self.managed_output_fingerprints = {
+            "version": MANAGED_OUTPUT_FINGERPRINT_VERSION,
+            "outputs": outputs,
+        }
+
+    def _terminal_skip_cleanup_confirmed(
+        self,
+        torrent_hash: str,
+        previous_manifests: dict[str, dict[str, Any]],
+    ) -> bool:
+        """Verify manifest removal and the fate of every formerly managed file."""
+        for output in self.outputs:
+            try:
+                current_manifest = load_manifest(output.manifest_path, output.root)
+                current_records = current_manifest.get("torrents")
+                if not isinstance(current_records, dict) or torrent_hash in current_records:
+                    return False
+
+                previous_manifest = previous_manifests.get(output.spec.name, {})
+                previous_records = previous_manifest.get("torrents", {})
+                old_record = previous_records.get(torrent_hash) if isinstance(previous_records, dict) else None
+                if not isinstance(old_record, dict):
+                    continue
+
+                def managed_path_state(relative_path: str) -> str:
+                    try:
+                        path = safe_join(output.root, *PurePosixPath(relative_path).parts)
+                        output._assert_no_symlink(path)
+                        metadata = path.lstat()
+                    except FileNotFoundError:
+                        return "absent"
+                    except Exception:
+                        return "invalid"
+                    if not stat.S_ISREG(metadata.st_mode) or (metadata.st_mode & 0o777) != 0o666:
+                        return "invalid"
+                    return "present"
+
+                formerly_managed: set[str] = set()
+                old_files = old_record.get("files")
+                if not isinstance(old_files, dict):
+                    return False
+                for rel_strm, file_record in old_files.items():
+                    if not isinstance(rel_strm, str) or not rel_strm or not isinstance(file_record, dict):
+                        return False
+                    formerly_managed.add(rel_strm)
+                    rel_nfo = file_record.get("nfo")
+                    if rel_nfo is not None:
+                        if not isinstance(rel_nfo, str) or not rel_nfo:
+                            return False
+                        formerly_managed.add(rel_nfo)
+
+                tvshow_rel = old_record.get("tvshow_nfo")
+                if tvshow_rel is not None:
+                    if not isinstance(tvshow_rel, str) or not tvshow_rel:
+                        return False
+                    formerly_managed.add(tvshow_rel)
+
+                if output.spec.name == "jellyfin":
+                    directory = old_record.get("directory")
+                    if not isinstance(directory, str) or not directory:
+                        return False
+                    try:
+                        directory_path = safe_join(output.root, *PurePosixPath(directory).parts)
+                        output._assert_no_symlink(directory_path)
+                        directory_path.lstat()
+                    except FileNotFoundError:
+                        pass
+                    except Exception:
+                        return False
+                    else:
+                        return False
+                    # Jellyfin output is torrent-owned; no old item path may survive.
+                    if any(managed_path_state(rel_path) != "absent" for rel_path in formerly_managed):
+                        return False
+                    continue
+
+                # Kodi can share a series-level tvshow.nfo with another live
+                # release. A path is considered legitimately shared only when
+                # a current manifest record still references it and the file
+                # remains a regular managed file on disk.
+                still_referenced: set[str] = set()
+                for other_record in current_records.values():
+                    if not isinstance(other_record, dict):
+                        return False
+                    other_files = other_record.get("files", {})
+                    if not isinstance(other_files, dict):
+                        return False
+                    for rel_strm, file_record in other_files.items():
+                        if not isinstance(rel_strm, str) or not isinstance(file_record, dict):
+                            return False
+                        still_referenced.add(rel_strm)
+                        rel_nfo = file_record.get("nfo")
+                        if isinstance(rel_nfo, str) and rel_nfo:
+                            still_referenced.add(rel_nfo)
+                    other_tvshow = other_record.get("tvshow_nfo")
+                    if isinstance(other_tvshow, str) and other_tvshow:
+                        still_referenced.add(other_tvshow)
+
+                for rel_path in formerly_managed:
+                    state = managed_path_state(rel_path)
+                    if rel_path in still_referenced:
+                        if state != "present":
+                            return False
+                    elif state != "absent":
+                        return False
+            except Exception:
+                LOG.warning(
+                    "QUALITY_TERMINAL_MANIFEST_CHECK_FAILED hash=%s output=%s",
+                    torrent_hash,
+                    output.spec.name,
+                    exc_info=True,
+                )
+                return False
+        return True
+
     def _output_manifest_intact(
         self,
         output: OutputRunner,
         manifest: dict[str, Any],
         expected_hashes: set[str],
     ) -> bool:
-        """Check managed projections cheaply before skipping a full regeneration pass."""
+        """Verify managed output, reusing trustworthy stat evidence for unchanged files."""
         records = manifest.get("torrents")
         if not isinstance(records, dict) or set(records) != expected_hashes:
             return False
+
+        previous_output_state = self.managed_output_fingerprints.get("outputs", {}).get(
+            output.spec.name, {}
+        )
+        filesystem_type = _filesystem_type_for_path(output.root)
+        fingerprint_supported = filesystem_type in _MANAGED_OUTPUT_FINGERPRINT_FS_TYPES
+        prior_files = (
+            previous_output_state.get("files", {})
+            if isinstance(previous_output_state, dict)
+            and previous_output_state.get("root") == str(output.root)
+            and previous_output_state.get("filesystem_type") == filesystem_type
+            and isinstance(previous_output_state.get("files"), dict)
+            else {}
+        )
+        refreshed_files: dict[str, Any] = {}
+
+        def verify_managed_content(
+            path: Path,
+            rel_path: str,
+            role: str,
+            expected_sha256: str,
+            reader,
+            comparator,
+        ) -> bool:
+            observed_stat = None
+            if fingerprint_supported:
+                observed_stat = _managed_output_file_stat_fingerprint(path)
+                previous = prior_files.get(rel_path)
+                if (
+                    observed_stat is not None
+                    and isinstance(previous, dict)
+                    and previous.get("role") == role
+                    and previous.get("expected_sha256") == expected_sha256
+                    and previous.get("stat") == observed_stat
+                ):
+                    refreshed_files[rel_path] = {
+                        "role": role,
+                        "expected_sha256": expected_sha256,
+                        "stat": observed_stat,
+                    }
+                    self.integrity_stats["fingerprint_hits"] = (
+                        self.integrity_stats.get("fingerprint_hits", 0) + 1
+                    )
+                    return True
+                self.integrity_stats["fingerprint_fallbacks"] = (
+                    self.integrity_stats.get("fingerprint_fallbacks", 0) + 1
+                )
+            else:
+                self.integrity_stats["fingerprint_unsupported"] = (
+                    self.integrity_stats.get("fingerprint_unsupported", 0) + 1
+                )
+
+            self.integrity_stats["content_checks"] = (
+                self.integrity_stats.get("content_checks", 0) + 1
+            )
+            try:
+                content = reader(path)
+            except (OSError, UnicodeDecodeError):
+                return False
+            if not comparator(content):
+                return False
+
+            if fingerprint_supported:
+                verified_stat = _managed_output_file_stat_fingerprint(path)
+                if observed_stat is not None and verified_stat is not None:
+                    # Do not cache evidence if the file changed during the
+                    # content read; force normal reconciliation on this run.
+                    if observed_stat != verified_stat:
+                        return False
+                    refreshed_files[rel_path] = {
+                        "role": role,
+                        "expected_sha256": expected_sha256,
+                        "stat": verified_stat,
+                    }
+            return True
 
         shared_nfo_hashes: dict[str, str] = {}
         referenced_shared_nfo: set[str] = set()
@@ -3804,10 +4413,14 @@ class SyncCoordinator:
                 expected_url = file_record.get("url")
                 if not isinstance(expected_url, str):
                     return False
-                try:
-                    if strm_path.read_text(encoding="utf-8") != expected_url:
-                        return False
-                except (OSError, UnicodeDecodeError):
+                if not verify_managed_content(
+                    strm_path,
+                    rel_strm,
+                    "strm",
+                    sha256_text(expected_url),
+                    lambda path: path.read_text(encoding="utf-8"),
+                    lambda actual: actual == expected_url,
+                ):
                     return False
 
                 nfo_rel = file_record.get("nfo")
@@ -3822,10 +4435,16 @@ class SyncCoordinator:
                     expected_nfo_hash = file_record.get("nfo_sha256")
                     if not self._regular_managed_file(nfo_path) or not isinstance(expected_nfo_hash, str):
                         return False
-                    try:
-                        if sha256_text(nfo_path.read_text(encoding="utf-8")) != expected_nfo_hash:
-                            return False
-                    except (OSError, UnicodeDecodeError):
+                    if not _SHA256_RE.fullmatch(expected_nfo_hash):
+                        return False
+                    if not verify_managed_content(
+                        nfo_path,
+                        nfo_rel,
+                        "item_nfo",
+                        expected_nfo_hash,
+                        lambda path: path.read_text(encoding="utf-8"),
+                        lambda actual: sha256_text(actual) == expected_nfo_hash,
+                    ):
                         return False
 
             tvshow_rel = record.get("tvshow_nfo")
@@ -3842,11 +4461,25 @@ class SyncCoordinator:
                 expected_hash = shared_nfo_hashes.get(tvshow_rel)
                 if not isinstance(expected_hash, str):
                     return False
+                # Shared series NFOs deliberately remain on the full-read path;
+                # series-level optimization is outside this phase.
+                self.integrity_stats["content_checks"] = (
+                    self.integrity_stats.get("content_checks", 0) + 1
+                )
                 try:
                     if sha256_text(tvshow_path.read_text(encoding="utf-8")) != expected_hash:
                         return False
                 except (OSError, UnicodeDecodeError):
                     return False
+
+        if fingerprint_supported:
+            self.managed_output_fingerprints.setdefault("outputs", {})[output.spec.name] = {
+                "root": str(output.root),
+                "filesystem_type": filesystem_type,
+                "files": refreshed_files,
+            }
+        else:
+            self.managed_output_fingerprints.setdefault("outputs", {}).pop(output.spec.name, None)
         return True
 
     def _collect_required_files(self, snap: TorrentSnapshot) -> set[int]:
@@ -3876,36 +4509,83 @@ class SyncCoordinator:
         self.source_cache_records = cache["torrents"]
         self.source_projection_signature = cache.get("projection_signature")
         self.filestats_verification = cache.get("filestats_verification", {})
+        self.quality_terminal_skips = cache.get("quality_terminal_skips", {})
+        self.quality_terminal_skips_invalid_hashes = cache.get(
+            "quality_terminal_skips_invalid_hashes", set()
+        )
+        self.quality_terminal_skips_invalid_state = bool(
+            cache.get("quality_terminal_skips_invalid_state", False)
+        )
+        self.managed_output_fingerprints = cache.get(
+            "managed_output_fingerprints",
+            {"version": MANAGED_OUTPUT_FINGERPRINT_VERSION, "outputs": {}},
+        )
+        self.integrity_stats = {
+            "content_checks": 0,
+            "fingerprint_hits": 0,
+            "fingerprint_fallbacks": 0,
+            "fingerprint_unsupported": 0,
+        }
         raw_snapshots, deferred_hashes = self._get_snapshot_list(previous_categories)
         snapshot_map: dict[str, TorrentSnapshot] = {s.hash: s for s in raw_snapshots}
         if not deferred_hashes and len(snapshot_map) == len(self.source_inventory_hashes):
             current_signature = self._projection_signature(snapshot_map)
             expected_hashes = self._expected_output_hashes(snapshot_map, self.cfg["sync"]["video_extensions"])
+            terminal_policy = quality_terminal_policy_fingerprint(self.cfg["sync"]["video_extensions"])
+            terminal_state_intact = not self.quality_terminal_skips_invalid_state
+            matching_terminal_hashes: set[str] = set()
+            if terminal_state_intact:
+                for h, snap in snapshot_map.items():
+                    marker = self.quality_terminal_skips.get(h)
+                    if marker is None:
+                        if h in self.quality_terminal_skips_invalid_hashes:
+                            terminal_state_intact = False
+                            break
+                        continue
+                    if not quality_terminal_skip_matches(marker, snap, terminal_policy):
+                        terminal_state_intact = False
+                        break
+                    matching_terminal_hashes.add(h)
+
             projections_intact = all(
                 self._output_manifest_intact(output, old_by_output[output.spec.name], expected_hashes)
                 for output in self.outputs
             )
-            if self.source_projection_signature == current_signature and projections_intact:
+            if (
+                self.source_projection_signature == current_signature
+                and projections_intact
+                and terminal_state_intact
+            ):
                 unchanged = sum(len(old_by_output[output.spec.name].get("torrents", {})) for output in self.outputs)
                 LOG.info(
                     "FAST_PATH inventory=%d outputs=%s reason=signature_match_and_managed_files_intact",
                     len(snapshot_map), enabled_names,
                 )
+                if not self.dry_run:
+                    self._persist_source_cache(current_signature)
                 elapsed = time.monotonic() - started
                 LOG.info(
-                    "DONE torrents=%d quality_ready=%d quality_unresolved=0 created=0 updated=0 unchanged=%d failed=0 nfo_reused=0 outputs=%s source_requests=list:%d,get:%d,playlist:%d,polls:%d cache_hits=%d cache_misses=%d list_embedded=%d list_file_stats=%d arr2torr_db_hits=%d arr2torr_db_misses=%d arr2torr_db_invalid=%d arr2torr_db_errors=%d fast_path=true elapsed=%.2fs",
-                    len(snapshot_map), len(expected_hashes), unchanged, enabled_names,
+                    "DONE torrents=%d quality_ready=%d quality_terminal_skipped=%d quality_unresolved=0 created=0 updated=0 unchanged=%d failed=0 nfo_reused=0 outputs=%s source_requests=list:%d,get:%d,playlist:%d,polls:%d cache_hits=%d cache_misses=%d list_embedded=%d list_file_stats=%d arr2torr_db_hits=%d arr2torr_db_misses=%d arr2torr_db_invalid=%d arr2torr_db_errors=%d integrity_content_checks=%d integrity_fingerprint_hits=%d integrity_fingerprint_fallbacks=%d integrity_fingerprint_unsupported=%d fast_path=true elapsed=%.2fs",
+                    len(snapshot_map), len(expected_hashes), len(matching_terminal_hashes), unchanged, enabled_names,
                     self.source_stats.get("action_list", 0), self.source_stats.get("action_get", 0),
                     self.source_stats.get("playlist_loads", 0), self.source_stats.get("metadata_poll_gets", 0),
                     self.source_stats.get("source_cache_hits", 0), self.source_stats.get("source_cache_misses", 0),
                     self.source_stats.get("list_embedded", 0), self.source_stats.get("list_file_stats", 0),
                     self.source_stats.get("arr2torr_db_hits", 0), self.source_stats.get("arr2torr_db_misses", 0),
                     self.source_stats.get("arr2torr_db_invalid", 0), self.source_stats.get("arr2torr_db_errors", 0),
+                    self.integrity_stats.get("content_checks", 0),
+                    self.integrity_stats.get("fingerprint_hits", 0),
+                    self.integrity_stats.get("fingerprint_fallbacks", 0),
+                    self.integrity_stats.get("fingerprint_unsupported", 0),
                     elapsed,
                 )
                 return 0
             if self.source_projection_signature == current_signature:
-                LOG.info("FAST_PATH_DECLINED reason=managed_output_drift_or_manifest_mismatch; running_full_reconciliation")
+                if not terminal_state_intact:
+                    decline_reason = "terminal_skip_state_mismatch"
+                else:
+                    decline_reason = "managed_output_drift_or_manifest_mismatch"
+                LOG.info("FAST_PATH_DECLINED reason=%s; running_full_reconciliation", decline_reason)
 
         # Category, metadata, IDs and magnets remain those already present on
         # TorrServer. No external enrichment pass is performed.
@@ -3915,20 +4595,39 @@ class SyncCoordinator:
         quality_ready: dict[str, TorrentSnapshot] = {}
         quality_deferred_hashes: set[str] = set()
         permanent_skip_hashes: set[str] = set()
+        quality_terminal_candidates: dict[str, dict[str, Any]] = {}
+        quality_terminal_skipped = 0
+        terminal_policy = quality_terminal_policy_fingerprint(self.cfg["sync"]["video_extensions"])
         unresolved = 0
         resolver = MediaInfoResolver(self.cfg, manifests)
         for h, snap in snapshot_map.items():
+            # A matching terminal record is authoritative only for this exact
+            # validated FileStats inventory and this classifier policy revision.
+            marker = self.quality_terminal_skips.get(h)
+            if marker is not None and quality_terminal_skip_matches(marker, snap, terminal_policy):
+                permanent_skip_hashes.add(h)
+                quality_terminal_skipped += 1
+                continue
+
+            if h in self.quality_terminal_skips_invalid_hashes or marker is not None:
+                invalid_record = h in self.quality_terminal_skips_invalid_hashes
+                self.quality_terminal_skips.pop(h, None)
+                self.quality_terminal_skips_invalid_hashes.discard(h)
+                LOG.info(
+                    "QUALITY_TERMINAL_INVALIDATED hash=%s reason=%s",
+                    h,
+                    "invalid_cache_record" if invalid_record else "inventory_or_policy_changed",
+                )
+
             # Quality/state comes from either output manifest; the resolver searches exact source_path NFOs itself.
             required = self._collect_required_files(snap)
             if not required:
-                # No playable video is a permanent, deterministic skip. Do not
-                # retain old managed output forever as if the source were transiently unreadable.
+                # parse_snapshot accepted a complete validated, non-empty FileStats
+                # inventory. Persist the deterministic no-video result only after
+                # every enabled output confirms that its old managed ownership is gone.
                 permanent_skip_hashes.add(h)
-                LOG.error(
-                    "QUALITY_SKIP hash=%s title=%r reason=no_playable_video_files disposition=cleanup_managed_outputs",
-                    h, snap.title,
-                )
-                unresolved += 1
+                quality_terminal_skipped += 1
+                quality_terminal_candidates[h] = quality_terminal_skip_record(snap, terminal_policy)
                 continue
             try:
                 quality, quality_label, probes, sources, cached = resolver.prepare(snap, required)
@@ -3982,33 +4681,54 @@ class SyncCoordinator:
                 removed_hashes.update(output.removed_hashes)
 
         if not self.dry_run:
-            # Persist a whole-inventory projection signature only when every
-            # listed torrent has a definitive outcome and every output succeeded.
-            # A later run must still validate managed files before taking FAST_PATH.
-            projection_signature = None
-            if not deferred_hashes and not quality_deferred_hashes and output_failures == 0:
-                projection_signature = self._projection_signature(snapshot_map)
-            cache_to_write = {
-                "version": SOURCE_CACHE_VERSION,
-                "torrserver_url": self.client.base_url,
-                "torrents": self.source_cache_records,
-                "projection_signature": projection_signature,
-                "filestats_verification": self.filestats_verification,
-            }
-            try:
-                if write_source_cache_if_changed(self.source_cache_path, cache_to_write):
-                    LOG.info(
-                        "SOURCE_CACHE_UPDATED path=%s torrents=%d projection_signature=%s",
-                        self.source_cache_path, len(self.source_cache_records),
-                        "set" if projection_signature else "cleared",
+            # A terminal result is committed only after all enabled output
+            # manifests have relinquished that hash. This also covers Kodi's
+            # cross-torrent shared-path cleanup before persisting the marker.
+            pending_terminal_logs: list[str] = []
+            terminal_cleanup_failed = False
+            for h, terminal_record in quality_terminal_candidates.items():
+                if self._terminal_skip_cleanup_confirmed(h, old_by_output):
+                    self.quality_terminal_skips[h] = terminal_record
+                    pending_terminal_logs.append(h)
+                else:
+                    terminal_cleanup_failed = True
+                    LOG.error(
+                        "QUALITY_TERMINAL_NOT_PERSISTED hash=%s reason=outputs_or_manifest_not_reconciled",
+                        h,
                     )
-            except OSError:
-                LOG.exception("SOURCE_CACHE_WRITE_FAILED path=%s", self.source_cache_path)
+
+            # Only a completely successful output reconciliation can establish
+            # a new projection signature or refresh managed-file stat evidence.
+            # In particular, do not let FAST_PATH hide a terminal cleanup that
+            # was not confirmed by every enabled output manifest.
+            projection_signature = None
+            if (
+                not deferred_hashes
+                and not quality_deferred_hashes
+                and output_failures == 0
+                and not terminal_cleanup_failed
+            ):
+                projection_signature = self._projection_signature(snapshot_map)
+                self._capture_managed_output_fingerprints()
+            cache_saved = self._persist_source_cache(projection_signature)
+            if cache_saved:
+                for h in pending_terminal_logs:
+                    LOG.info(
+                        "QUALITY_TERMINAL_CREATED hash=%s reason=no_playable_video_files cleanup_confirmed=true",
+                        h,
+                    )
+            else:
+                for h in pending_terminal_logs:
+                    LOG.error(
+                        "QUALITY_TERMINAL_NOT_PERSISTED hash=%s reason=source_cache_write_failed",
+                        h,
+                    )
 
         elapsed = time.monotonic() - started
         LOG.info(
-            "DONE torrents=%d quality_ready=%d quality_unresolved=%d created=%d updated=%d unchanged=%d failed=%d nfo_reused=%d outputs=%s source_requests=list:%d,get:%d,playlist:%d,polls:%d cache_hits=%d cache_misses=%d list_embedded=%d list_file_stats=%d arr2torr_db_hits=%d arr2torr_db_misses=%d arr2torr_db_invalid=%d arr2torr_db_errors=%d fast_path=false elapsed=%.2fs",
-            len(snapshot_map) + len(deferred_hashes), len(quality_ready), unresolved + len(deferred_hashes), totals["created"], totals["updated"], totals["unchanged"], totals["failed"],
+            "DONE torrents=%d quality_ready=%d quality_terminal_skipped=%d quality_unresolved=%d created=%d updated=%d unchanged=%d failed=%d nfo_reused=%d outputs=%s source_requests=list:%d,get:%d,playlist:%d,polls:%d cache_hits=%d cache_misses=%d list_embedded=%d list_file_stats=%d arr2torr_db_hits=%d arr2torr_db_misses=%d arr2torr_db_invalid=%d arr2torr_db_errors=%d integrity_content_checks=%d integrity_fingerprint_hits=%d integrity_fingerprint_fallbacks=%d integrity_fingerprint_unsupported=%d fast_path=false elapsed=%.2fs",
+            len(snapshot_map) + len(deferred_hashes), len(quality_ready), quality_terminal_skipped,
+            unresolved + len(deferred_hashes), totals["created"], totals["updated"], totals["unchanged"], totals["failed"],
             resolver.stats["nfo_reused"], enabled_names,
             self.source_stats.get("action_list", 0), self.source_stats.get("action_get", 0),
             self.source_stats.get("playlist_loads", 0), self.source_stats.get("metadata_poll_gets", 0),
@@ -4016,6 +4736,10 @@ class SyncCoordinator:
             self.source_stats.get("list_embedded", 0), self.source_stats.get("list_file_stats", 0),
             self.source_stats.get("arr2torr_db_hits", 0), self.source_stats.get("arr2torr_db_misses", 0),
             self.source_stats.get("arr2torr_db_invalid", 0), self.source_stats.get("arr2torr_db_errors", 0),
+            self.integrity_stats.get("content_checks", 0),
+            self.integrity_stats.get("fingerprint_hits", 0),
+            self.integrity_stats.get("fingerprint_fallbacks", 0),
+            self.integrity_stats.get("fingerprint_unsupported", 0),
             elapsed,
         )
         return 0

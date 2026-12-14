@@ -1,4 +1,4 @@
-# torr2strm v1.4.20
+# torr2strm v1.4.22 (candidate)
 
 > **Withdrawal notice — 2026-12-10:** the published stable v1.4.17 release is superseded and must not be installed. Its `[sync].max_torrents_per_run` setting caps the entire TorrServer inventory. v1.4.18 replaced that behavior with a limit only for torrents missing valid FileStats in both the current `action=list` item and the local cache. v1.4.19 retains that rule, removes the persistent cursor, and selects eligible items in `action=list` order.
 
@@ -8,7 +8,7 @@ TorrServer -> multiple materialized STRM/NFO trees.
 Development plan: [ROADMAP.md](ROADMAP.md).  
 Release preparation and automated publication: [docs/releasing.md](docs/releasing.md).
 
-**Release status:** `v1.4.20` is the current stable release. The [GitHub Release](https://github.com/evgendman/torr2strm/releases/tag/v1.4.20) and tag `v1.4.20` were published on 2026-12-14 at commit `c403c1c99b625c2edeea6f91947010ecc92e55bd` by the documented GitHub Actions workflow after PR #27 was merged. The release includes `torr2strm-v1.4.20.tar.gz` and `SHA256SUMS`; main CI and the release workflow passed. Phase 24 adds optional read-only reuse of arr2torr FileStats from SQLite; production stress runs confirmed SQLite hits, local-cache warm-up, no redundant TorrServer detail requests on cache hits, and subsequent `FAST_PATH=true` runs. The timer remains enabled/active. v1.4.19 is retained in release history. See [CHANGELOG.md](CHANGELOG.md), [ROADMAP.md](ROADMAP.md), [current deployment state](project/CURRENT_STATE.md), and the [release procedure](docs/releasing.md).
+**Release status:** v1.4.20 remains the current stable release and is the version installed on reference MINI-Ubuntu. An unreleased v1.4.22 candidate is being prepared on branch feature/phase25-26-v1.4.22; it combines Phase 25 (persistent terminal skips for torrents with no supported video) and Phase 26 (stat-fingerprint reuse for managed STRM and per-item NFO integrity checks). The candidate keeps source-cache v1, manifest v5 and NFO v3 unchanged. It has not been published or installed. The stable [v1.4.20 GitHub Release](https://github.com/evgendman/torr2strm/releases/tag/v1.4.20), its archive and SHA256SUMS remain documented below. See CHANGELOG.md, ROADMAP.md, project/CURRENT_STATE.md and docs/releasing.md.
 
 TorrServer is the source of truth for current torrent membership, category and mutable metadata. FileStats are taken from the current list response, the local source cache, or—when configured—the read-only arr2torr SQLite cache before falling back to TorrServer detail activation. The service then materializes independent Jellyfin and Kodi/Elementum output trees.
 
@@ -176,7 +176,7 @@ Recoverable media-information failures no longer prevent STRMs from being materi
 
 ## Upgrade and deployment
 
-Software candidate: v1.4.20 (development). Current stable release: v1.4.19. Manifest format v5; NFO format v3; source-cache format v1.
+Software candidate: v1.4.22 (unreleased; branch feature/phase25-26-v1.4.22). Current stable release: v1.4.20. Manifest format v5; NFO format v3; source-cache format v1.
 
 On the first run after upgrading, the source cache is populated and existing manifests gain hashes for the actual NFO bytes on disk. Version-only generated-header differences are preserved without rewriting the NFO files. Subsequent unchanged runs can use the fast path.
 
@@ -184,7 +184,7 @@ For an in-place upgrade, preserve `/etc/torr2strm/config.toml`, TorrServer's inv
 
 ## Recoverable source errors
 
-If a torrent hash is present in a successfully retrieved TorrServer inventory but its metadata or `FileStats` cannot be read, torr2strm marks that hash as deferred, logs a structured warning, and continues synchronizing other torrents. Existing managed files and manifest records for the deferred hash are preserved unchanged and retried on the next scheduled run. A hash is eligible for source-disappearance cleanup only when it is absent from a successfully retrieved inventory. An item with no playable video remains a deterministic skip, not a metadata-deferred item.
+If a torrent hash is present in a successfully retrieved TorrServer inventory but its metadata or `FileStats` cannot be read, torr2strm marks that hash as deferred, logs a structured warning, and continues synchronizing other torrents. Existing managed files and manifest records for the deferred hash are preserved unchanged and retried on the next scheduled run. A hash is eligible for source-disappearance cleanup only when it is absent from a successfully retrieved inventory. An item with no playable video remains a deterministic skip, not a metadata-deferred item. In the v1.4.22 candidate, a confirmed no-video result is persisted by infohash and classifier policy, while incomplete or deferred FileStats never create that marker.
 
 ## Apprise alerts
 

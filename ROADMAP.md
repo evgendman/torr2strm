@@ -897,14 +897,14 @@ This follow-up is intentionally **non-blocking for v1.4.15**: the released v1.4.
 - All existing and new tests pass. Manifest v5, NFO v3 and source-cache v1 remain unchanged.
 
 
-## Phase 25 — Persist terminal skips for torrents without playable video (planned for v1.4.21)
+## Phase 25 — Persist terminal skips for torrents without playable video (implemented in v1.4.22 candidate)
 
-**Status: design recorded; implementation not started.** This phase removes repeated file-type classification and repeated error reporting for torrents whose complete, validated FileStats inventory contains no file matching the configured `[sync].video_extensions`. This is a deterministic property of the torrent's metainfo, not a transient media-probing failure. The terminal result is scoped to the exact infohash and the current video-classification policy.
+**Status: implementation and local regression coverage complete in the combined v1.4.22 candidate on feature/phase25-26-v1.4.22; not yet published or installed. The original standalone v1.4.21 target is superseded by the combined v1.4.22 delivery. Local compilation and all 105 tests pass; GitHub PR #28 CI passed on 2026-12-14 using Python 3.13; production acceptance is pending.** This phase removes repeated file-type classification and repeated error reporting for torrents whose complete, validated FileStats inventory contains no file matching the configured `[sync].video_extensions`. This is a deterministic property of the torrent's metainfo, not a transient media-probing failure. The terminal result is scoped to the exact infohash and the current video-classification policy.
 
 ### Problem and current behavior
 
 - `SyncCoordinator.run()` calls `_collect_required_files(snapshot)` for every torrent during a full reconciliation. That method scans the torrent's FileStats and returns an empty set when none of the file paths has a supported video extension.
-- The caller adds such a hash to the in-memory `permanent_skip_hashes` set and emits `QUALITY_SKIP reason=no_playable_video_files`. The set is discarded when the process exits, so the same classification and error-level event are repeated on a later full reconciliation.
+- The caller previously added such a hash only to the in-memory `permanent_skip_hashes` set and emitted `QUALITY_SKIP reason=no_playable_video_files`. The set disappeared when the process exited, so the same classification and error-level event could repeat on a later full reconciliation.
 - This is not necessarily repeated on every five-minute timer tick: when the inventory projection and managed outputs are unchanged, the guarded `FAST_PATH` returns before the quality loop. The redundant work appears when a full reconciliation is triggered, for example by an inventory change elsewhere.
 - A torrent's complete metainfo is identified by its infohash. If its validated FileStats contain no supported video file, additional peers or repeated TorrServer requests cannot make a playable video file appear in that same torrent. An alternate release has a different infohash and must be classified independently.
 - The current terminal decision is correct within one run, but it is not persisted across runs. Its log severity and contribution to `quality_unresolved`/`failed` also blur a deterministic skip with a recoverable processing failure.
@@ -926,17 +926,17 @@ This follow-up is intentionally **non-blocking for v1.4.15**: the released v1.4.
 
 ### Implementation tasks
 
-- [ ] Add deterministic video-extension normalization and a classifier-policy fingerprint with an explicit revision.
-- [ ] Add a validated, optional `quality_terminal_skips` map to source-cache v1; preserve all existing cache fields and compatibility with files that lack the map.
-- [ ] Calculate and persist terminal records only from complete, validated FileStats inventories.
-- [ ] On matching hash, inventory fingerprint and policy fingerprint, bypass repeated `_collect_required_files()` and quality/NFO preparation.
-- [ ] Reconcile Jellyfin and Kodi output cleanup on the first terminal classification; persist the terminal record only after all enabled outputs and manifests confirm success.
-- [ ] Clear/re-evaluate terminal state after a supported-video-policy or file-inventory fingerprint change; clear it when a previously skipped torrent becomes playable.
-- [ ] Prune terminal records only after a successful full inventory confirms source disappearance; preserve them on failed/incomplete inventory retrieval.
-- [ ] Add a separate `quality_terminal_skipped` summary counter. Keep deterministic terminal skips out of `quality_unresolved` and `failed`; report transition events once rather than on every full reconciliation.
-- [ ] Preserve the existing Jellyfin authoritative cleanup, Kodi managed-file cleanup, deferred-item preservation, and source-disappearance behavior.
-- [ ] Update README/CHANGELOG/ROADMAP/current-state documentation for the implemented behavior when preparing the release.
-- [ ] Keep source-cache v1, manifest v5 and NFO v3 unchanged unless implementation proves a serialized-format change is unavoidable and separately justified.
+- [x] Add deterministic video-extension normalization and a classifier-policy fingerprint with an explicit revision.
+- [x] Add a validated, optional `quality_terminal_skips` map to source-cache v1; preserve all existing cache fields and compatibility with files that lack the map.
+- [x] Calculate and persist terminal records only from complete, validated FileStats inventories.
+- [x] On matching hash, inventory fingerprint and policy fingerprint, bypass repeated `_collect_required_files()` and quality/NFO preparation.
+- [x] Reconcile Jellyfin and Kodi output cleanup on the first terminal classification; persist the terminal record only after all enabled outputs and manifests confirm success.
+- [x] Clear/re-evaluate terminal state after a supported-video-policy or file-inventory fingerprint change; clear it when a previously skipped torrent becomes playable.
+- [x] Prune terminal records only after a successful full inventory confirms source disappearance; preserve them on failed/incomplete inventory retrieval.
+- [x] Add a separate `quality_terminal_skipped` summary counter. Keep deterministic terminal skips out of `quality_unresolved` and `failed`; report transition events once rather than on every full reconciliation.
+- [x] Preserve the existing Jellyfin authoritative cleanup, Kodi managed-file cleanup, deferred-item preservation, and source-disappearance behavior.
+- [x] Update README/CHANGELOG/ROADMAP/current-state documentation for the implemented behavior when preparing the release.
+- [x] Keep source-cache v1, manifest v5 and NFO v3 unchanged unless implementation proves a serialized-format change is unavoidable and separately justified.
 
 ### Regression requirements and acceptance
 
@@ -960,9 +960,12 @@ This follow-up is intentionally **non-blocking for v1.4.15**: the released v1.4.
 - Do not delete the source torrent from TorrServer, blocklist it in Radarr/Sonarr, or alter Seerr state as part of this phase.
 - Do not add automatic expiry or periodic retries for a matching terminal record. Re-evaluation is driven by changed evidence/policy or confirmed source disappearance/reappearance.
 
-## Phase 26 — Reduce repeated FAST_PATH managed-output integrity reads (planned for v1.4.22)
 
-**Status: design recorded; implementation not started.** This phase aims to reduce repeated filesystem content reads during the `FAST_PATH` integrity gate without weakening the guarantees that protect Jellyfin and Kodi managed output. The integrity gate remains mandatory; the optimization is to avoid reopening and rereading file contents when a previously verified file can be shown to be unchanged using a reliable filesystem fingerprint.
+**Candidate implementation note:** the projection signature includes a deterministic digest of the terminal-skip map, so removing or corrupting an individual terminal record forces reconciliation. The marker and fingerprint state are optional top-level fields in the existing source_cache.json v1 JSON and are saved through its existing atomic-write path. The current manifest v5 and NFO format v3 are unchanged. A marker is committed only after post-reconciliation checks prove that the infohash is absent from each enabled manifest and that every former managed file is absent unless it remains legitimately referenced by another live Kodi record.
+
+## Phase 26 — Reduce repeated FAST_PATH managed-output integrity reads (implemented in v1.4.22 candidate)
+
+**Status: implementation and local regression coverage complete in the combined v1.4.22 candidate on feature/phase25-26-v1.4.22; not yet published or installed. Local compilation and all 105 tests pass; GitHub PR #28 CI passed on 2026-12-14 using Python 3.13; reference-host performance/correctness acceptance is pending.** This phase aims to reduce repeated filesystem content reads during the `FAST_PATH` integrity gate without weakening the guarantees that protect Jellyfin and Kodi managed output. The integrity gate remains mandatory; the optimization is to avoid reopening and rereading file contents when a previously verified file can be shown to be unchanged using a reliable filesystem fingerprint.
 
 ### Problem and measured baseline
 
@@ -974,10 +977,10 @@ This follow-up is intentionally **non-blocking for v1.4.15**: the released v1.4.
 ### Agreed behavior
 
 1. **Preserve the current integrity contract.** Continue checking manifest membership, expected managed paths, regular-file/type constraints, symlink safety, directory validity and permissions. Continue validating the actual STRM payload and NFO content whenever the cached filesystem evidence is absent, stale, inconsistent or insufficient.
-2. **Reuse a verified filesystem fingerprint.** After a file has passed the existing full content check, retain a fingerprint for that exact managed output file. The proposed fingerprint includes at least device, inode, file type/mode, size, `mtime_ns` and `ctime_ns`. A later fast-path check may skip reading the file contents only when a fresh filesystem metadata check confirms that the complete fingerprint is identical to the last successfully content-verified fingerprint.
+2. **Reuse a verified filesystem fingerprint.** After a file has passed the existing full content check, retain a fingerprint for that exact managed output file. The fingerprint includes output root and filesystem type, relative path, file role, expected content digest, device, inode, file type/mode, size, `mtime_ns` and `ctime_ns`. A later fast-path check may skip reading the file contents only when a fresh filesystem metadata check confirms that the complete fingerprint is identical to the last successfully content-verified fingerprint.
 3. **Bind the fingerprint to the expected output.** A cached verification is valid only for the same output root/path, file role and expected content. A changed expected STRM URL/payload or NFO digest, a changed manifest ownership record, or a moved/reassigned path must invalidate the cached verification even if the filesystem stat tuple happens to match.
 4. **Fall back conservatively.** If the fingerprint record is missing, malformed, stale, incomplete, or cannot be obtained reliably—or if any stat field differs—perform the existing full content read and comparison. Refresh the fingerprint only after that full check succeeds. An unreadable file or failed full comparison must continue to fail the integrity gate and trigger the existing safe reconciliation behavior.
-5. **Do not trust stat-only evidence on unsuitable filesystems.** The optimization may be used only where the required metadata fields, especially `ctime_ns`, have reliable semantics. If the filesystem or runtime cannot provide that assurance, retain the current content-read verification. The fingerprint is an operational change detector, not a replacement for the manifest or a guarantee against a privileged actor capable of manipulating filesystem metadata.
+5. **Do not trust stat-only evidence on unsuitable filesystems.** The optimization is currently restricted to known local filesystem types (ext2/ext3/ext4, XFS, Btrfs, F2FS and ZFS) where the required metadata fields, especially `ctime_ns`, have reliable semantics. If the filesystem or runtime cannot provide that assurance, retain the current content-read verification. The fingerprint is an operational change detector, not a replacement for the manifest or a guarantee against a privileged actor capable of manipulating filesystem metadata.
 6. **Keep the state backward-compatible and failure-safe.** Choose the storage location after reviewing the current manifest/cache contracts. Missing or corrupt optional fingerprint state must cause a full content check, not a failed sync or destructive cleanup. Do not silently make existing manifest v5 files unreadable; if a serialized format/version change is genuinely required, document and justify it explicitly. Persist updates atomically.
 7. **Preserve FAST_PATH decision order and fallback semantics.** A successful stat-fingerprint match may avoid content reads, but it must not bypass the existing inventory projection, manifest membership comparison, directory/path checks or other integrity conditions. Any uncertainty must route to the current full verification path.
 8. **Make the optimization measurable.** Add summary diagnostics sufficient to distinguish files fully content-verified, files accepted through unchanged fingerprints, and files falling back because fingerprints changed or were unusable. Compare fast-path elapsed time and read counts against the 2026-12-14 baseline without weakening the acceptance checks.
@@ -986,13 +989,13 @@ This follow-up is intentionally **non-blocking for v1.4.15**: the released v1.4.
 ### Implementation tasks
 
 - [ ] Profile and isolate elapsed time and file-read counts for the existing `_output_manifest_intact()` stages on the reference inventory.
-- [ ] Define a deterministic fingerprint record and its binding to output root, path, file role and expected content.
-- [ ] Select a backward-compatible optional persistence location; preserve existing manifest v5/source-cache v1 behavior unless a separately justified format change is necessary.
-- [ ] Reuse a fingerprint only after a fresh metadata check confirms every required field is unchanged.
-- [ ] Retain full content verification for missing, changed, malformed or unsupported fingerprints; refresh state only after successful full verification.
-- [ ] Preserve symlink, file-type, permission, path ownership, manifest membership and output-content checks.
-- [ ] Persist fingerprint updates atomically; treat unavailable/corrupt optional state as a cache miss, never as proof that an output is valid.
-- [ ] Add regression tests for unchanged files, content modification, same-size replacement, atomic replacement, changed expected STRM/NFO content, deleted files, symlinks, permission changes, malformed state, missing state and unsupported filesystem metadata.
+- [x] Define a deterministic fingerprint record and its binding to output root, path, file role and expected content.
+- [x] Select a backward-compatible optional persistence location; preserve existing manifest v5/source-cache v1 behavior unless a separately justified format change is necessary.
+- [x] Reuse a fingerprint only after a fresh metadata check confirms every required field is unchanged.
+- [x] Retain full content verification for missing, changed, malformed or unsupported fingerprints; refresh state only after successful full verification.
+- [x] Preserve symlink, file-type, permission, path ownership, manifest membership and output-content checks.
+- [x] Persist fingerprint updates atomically; treat unavailable/corrupt optional state as a cache miss, never as proof that an output is valid.
+- [x] Add regression tests for unchanged files, content modification, same-size replacement, atomic replacement, changed expected STRM/NFO content, deleted files, symlinks, permission changes, malformed state, missing state and unsupported filesystem metadata.
 - [ ] Verify on the reference host that unchanged outputs avoid most content reads while any changed or suspicious output is fully checked and reconciled safely.
 - [ ] Update README/CHANGELOG/ROADMAP/current-state documentation when the implementation is released.
 
@@ -1016,3 +1019,5 @@ This follow-up is intentionally **non-blocking for v1.4.15**: the released v1.4.
 - Do not weaken path, symlink, file-type, permission, manifest-membership or expected-content validation.
 - Do not use this phase to optimize shared series-level `tvshow.nfo` references or `MediaInfoResolver` NFO reads.
 - Do not alter TorrServer inventory/FileStats acquisition, arr2torr integration, media classification, output layout, NFO format or reverse-deletion behavior.
+
+**Candidate implementation note:** fingerprints are seeded only from files whose expected content was already read and confirmed unchanged by the output runner or by the full FAST_PATH verifier; newly created or replaced files receive a full content check before later stat-only reuse. Only per-file STRM and per-item NFO records use stat fingerprints. Shared series-level tvshow.nfo references deliberately retain their existing content-read validation; MediaInfoResolver NFO parsing is unchanged. The source-cache v1 state stores the filesystem type as well as root identity so a mount/filesystem change invalidates prior evidence.
