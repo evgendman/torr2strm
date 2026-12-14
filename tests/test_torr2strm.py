@@ -580,6 +580,696 @@ def test_unchanged_inventory_uses_fast_path_and_missing_strm_forces_repair():
         assert (base / "jelly" / strm_rel).is_file()
 
 
+def test_no_video_skip_is_persisted_and_reused_without_reclassification():
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        h = "a7" * 20
+        client = FakeClient([
+            torrent(h=h, title="No Video Release", category="movie", paths=["readme.txt"]),
+        ])
+        config = cfg(base / "jelly", base / "kodi")
+        import io
+        stream = io.StringIO()
+        handler = logging.StreamHandler(stream)
+        logger = logging.getLogger("torr2strm")
+        previous_level = logger.level
+        logger.setLevel(logging.INFO)
+        logger.addHandler(handler)
+        try:
+            first = SyncCoordinator(config, client, dry_run=False)
+            assert first.run() == 0
+        finally:
+            logger.removeHandler(handler)
+            logger.setLevel(previous_level)
+
+        cache_path = Path(config["sync"]["source_cache_path"])
+        cache = json.loads(cache_path.read_text(encoding="utf-8"))
+        marker = cache["quality_terminal_skips"][h]
+        assert marker["reason"] == "no_playable_video_files"
+        assert marker["files_sha256"] == torr2strm_module.source_cache_record(
+            parse_snapshot(client.torrents[h], h)
+        )["files_sha256"]
+        assert marker["policy_sha256"] == torr2strm_module.quality_terminal_policy_fingerprint(
+            config["sync"]["video_extensions"]
+        )
+        assert "QUALITY_TERMINAL_CREATED" in stream.getvalue()
+        assert "QUALITY_SKIP" not in stream.getvalue()
+        assert "quality_terminal_skipped=1" in stream.getvalue()
+        assert "quality_unresolved=0" in stream.getvalue()
+        assert "failed=0" in stream.getvalue()
+
+        # An unchanged inventory may now return through FAST_PATH without
+        # rescanning the terminal hash or repeating a QUALITY_SKIP event.
+        fast = SyncCoordinator(config, client, dry_run=False)
+        assert fast.run() == 0
+        assert fast.integrity_stats["fingerprint_hits"] == 0
+        fast_cache = json.loads(cache_path.read_text(encoding="utf-8"))
+        assert h in fast_cache["quality_terminal_skips"]
+
+        # Add unrelated inventory work so the next run cannot return through
+        # FAST_PATH before visiting the normal quality loop.
+        video_hash = "b8" * 20
+        video_source = torrent(
+            h=video_hash,
+            title="Playable Film 2026",
+            category="movie",
+            paths=["Playable.Film.mkv"],
+            data={"tmdbId": 2200},
+        )
+        attach_existing_probe(video_source, probe(1920, 1080))
+        client.torrents[video_hash] = video_source
+
+        class TrackingCoordinator(SyncCoordinator):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.classified_hashes = []
+
+            def _collect_required_files(self, snap):
+                self.classified_hashes.append(snap.hash)
+                return super()._collect_required_files(snap)
+
+        second = TrackingCoordinator(config, client, dry_run=False)
+        assert second.run() == 0
+        assert h not in second.classified_hashes
+        assert video_hash in second.classified_hashes
+        cache = json.loads(cache_path.read_text(encoding="utf-8"))
+        assert h in cache["quality_terminal_skips"]
+        assert video_hash not in cache["quality_terminal_skips"]
+
+
+def test_alternate_release_with_same_title_is_classified_by_its_own_infohash():
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        no_video_hash = "19" * 20
+        playable_hash = "29" * 20
+        no_video = torrent(
+            h=no_video_hash, title="Same Movie 2026", category="movie",
+            paths=["proof.txt"], data={"tmdbId": 3300},
+        )
+        playable = torrent(
+            h=playable_hash, title="Same Movie 2026", category="movie",
+            paths=["Same.Movie.2026.mkv"], data={"tmdbId": 3300},
+        )
+        attach_existing_probe(playable, probe(1920, 1080))
+        client = FakeClient([no_video, playable])
+        config = cfg(base / "jelly", base / "kodi")
+
+        assert run(config, client) == 0
+        cache = json.loads(Path(config["sync"]["source_cache_path"]).read_text(encoding="utf-8"))
+        assert set(cache["quality_terminal_skips"]) == {no_video_hash}
+        for root in (base / "jelly", base / "kodi"):
+            manifest = json.loads((root / ".torr2strm" / "manifest.json").read_text(encoding="utf-8"))
+            assert no_video_hash not in manifest["torrents"]
+            assert playable_hash in manifest["torrents"]
+
+
+def test_temporary_filestats_unavailability_preserves_existing_playable_output():
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        h = "39" * 20
+        source = torrent(
+            h=h, title="Preserve On Deferred", category="movie",
+            paths=["Preserve.mkv"], data={"tmdbId": 3301},
+        )
+        attach_existing_probe(source, probe(1920, 1080))
+        client = FakeClient([source])
+        config = cfg(base / "jelly", base / "kodi")
+        assert run(config, client) == 0
+
+        cache_path = Path(config["sync"]["source_cache_path"])
+        cache = json.loads(cache_path.read_text(encoding="utf-8"))
+        cache["torrents"].pop(h)
+        cache["projection_signature"] = None
+        cache_path.write_text(json.dumps(cache), encoding="utf-8")
+        client.torrents[h].pop("FileStats", None)
+
+        class TemporarilyUnavailableClient(FakeClient):
+            def list_torrents(self):
+                return [{"Hash": h, "Title": "Preserve On Deferred", "Category": "movie"}]
+
+            def get_torrent(self, torrent_hash):
+                self.get_calls.append(torrent_hash)
+                raise RuntimeError("temporary FileStats source failure")
+
+        unavailable = TemporarilyUnavailableClient([client.torrents[h]])
+        coordinator = SyncCoordinator(config, unavailable, dry_run=False)
+        assert coordinator.run() == 0
+        for root in (base / "jelly", base / "kodi"):
+            manifest = json.loads((root / ".torr2strm" / "manifest.json").read_text(encoding="utf-8"))
+            assert h in manifest["torrents"]
+            for rel in manifest["torrents"][h]["files"]:
+                assert (root / rel).is_file()
+
+
+def test_missing_terminal_skip_record_invalidates_projection_signature_and_reclassifies():
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        h = "c1" * 20
+        source = torrent(h=h, title="Missing Terminal State", category="movie", paths=["description.txt"])
+        client = FakeClient([source])
+        config = cfg(base / "jelly", base / "kodi")
+        assert run(config, client) == 0
+
+        cache_path = Path(config["sync"]["source_cache_path"])
+        cache = json.loads(cache_path.read_text(encoding="utf-8"))
+        assert h in cache["quality_terminal_skips"]
+        previous_signature = cache["projection_signature"]
+        cache["quality_terminal_skips"].pop(h)
+        cache_path.write_text(json.dumps(cache), encoding="utf-8")
+
+        class TrackingCoordinator(SyncCoordinator):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.classified_hashes = []
+
+            def _collect_required_files(self, snap):
+                self.classified_hashes.append(snap.hash)
+                return super()._collect_required_files(snap)
+
+        coordinator = TrackingCoordinator(config, client, dry_run=False)
+        assert coordinator.run() == 0
+        assert h in coordinator.classified_hashes
+        repaired = json.loads(cache_path.read_text(encoding="utf-8"))
+        assert h in repaired["quality_terminal_skips"]
+        # The marker is restored, so the resulting projection signature returns
+        # to its prior value; the tracked classification proves the stale cache
+        # state did not incorrectly take FAST_PATH.
+        assert repaired["projection_signature"] == previous_signature
+
+
+def test_no_video_terminal_skip_is_invalidated_when_video_policy_changes():
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        h = "c9" * 20
+        source = torrent(
+            h=h, title="Policy Change Item", category="movie",
+            paths=["payload.txt"], data={"tmdbId": 2233},
+        )
+        client = FakeClient([source])
+        config = cfg(base / "jelly", base / "kodi")
+        assert run(config, client) == 0
+        cache_path = Path(config["sync"]["source_cache_path"])
+        assert h in json.loads(cache_path.read_text(encoding="utf-8"))["quality_terminal_skips"]
+
+        attach_existing_probe(client.torrents[h], probe(1920, 1080))
+        config["sync"]["video_extensions"] = {".mkv", ".mp4", ".txt"}
+        assert run(config, client) == 0
+
+        cache = json.loads(cache_path.read_text(encoding="utf-8"))
+        assert h not in cache["quality_terminal_skips"]
+        for root in (base / "jelly", base / "kodi"):
+            manifest = json.loads((root / ".torr2strm" / "manifest.json").read_text(encoding="utf-8"))
+            assert h in manifest["torrents"]
+            assert list((root / "movie" / "1080p").rglob("*.strm"))
+
+
+def test_no_video_terminal_skip_is_pruned_only_after_confirmed_disappearance():
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        h = "d1" * 20
+        client = FakeClient([
+            torrent(h=h, title="Terminal No Video", category="movie", paths=["sample.nfo"]),
+        ])
+        config = cfg(base / "jelly", base / "kodi")
+        assert run(config, client) == 0
+        cache_path = Path(config["sync"]["source_cache_path"])
+        assert h in json.loads(cache_path.read_text(encoding="utf-8"))["quality_terminal_skips"]
+
+        client.torrents.clear()
+        assert run(config, client) == 0
+        cache = json.loads(cache_path.read_text(encoding="utf-8"))
+        assert cache["quality_terminal_skips"] == {}
+
+
+def test_no_video_terminal_cleanup_removes_previously_managed_jellyfin_and_kodi_files():
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        h = "f1" * 20
+        playable = torrent(
+            h=h,
+            title="Same Inventory Identity",
+            category="movie",
+            paths=["Previously.Playable.mkv"],
+            data={"tmdbId": 3388},
+        )
+        attach_existing_probe(playable, probe(1920, 1080))
+        client = FakeClient([playable])
+        config = cfg(base / "jelly", base / "kodi")
+
+        assert run(config, client) == 0
+        old_records = {}
+        for name, root in (("jellyfin", base / "jelly"), ("kodi", base / "kodi")):
+            manifest = json.loads((root / ".torr2strm" / "manifest.json").read_text(encoding="utf-8"))
+            record = manifest["torrents"][h]
+            old_records[name] = record
+            assert record["files"]
+            for rel_strm, item in record["files"].items():
+                assert (root / rel_strm).is_file()
+                if isinstance(item.get("nfo"), str):
+                    assert (root / item["nfo"]).is_file()
+
+        # Simulate a cache invalidation/recovery window: force the next run to
+        # reacquire the full FileStats from TorrServer instead of reusing the
+        # previously cached inventory for this infohash.
+        cache_path = Path(config["sync"]["source_cache_path"])
+        cache = json.loads(cache_path.read_text(encoding="utf-8"))
+        cache["torrents"].pop(h)
+        cache["projection_signature"] = None
+        cache_path.write_text(json.dumps(cache), encoding="utf-8")
+
+        # Keep the same infohash but return a non-video FileStats inventory.
+        client.torrents[h] = torrent(
+            h=h,
+            title="Same Inventory Identity",
+            category="movie",
+            paths=["readme.txt"],
+            data={"tmdbId": 3388},
+        )
+        assert run(config, client) == 0
+
+        cache = json.loads(Path(config["sync"]["source_cache_path"]).read_text(encoding="utf-8"))
+        assert h in cache["quality_terminal_skips"]
+        for name, root in (("jellyfin", base / "jelly"), ("kodi", base / "kodi")):
+            manifest = json.loads((root / ".torr2strm" / "manifest.json").read_text(encoding="utf-8"))
+            assert h not in manifest["torrents"]
+            old_record = old_records[name]
+            for rel_strm, item in old_record["files"].items():
+                assert not (root / rel_strm).exists()
+                if isinstance(item.get("nfo"), str):
+                    assert not (root / item["nfo"]).exists()
+            if name == "jellyfin":
+                assert not (root / old_record["directory"]).exists()
+
+
+def test_no_video_terminal_skip_is_not_pruned_while_listed_but_filestats_deferred():
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        h = "e2" * 20
+        source = torrent(h=h, title="Deferred Terminal", category="movie", paths=["notes.txt"])
+        client = FakeClient([source])
+        config = cfg(base / "jelly", base / "kodi")
+        assert run(config, client) == 0
+        cache_path = Path(config["sync"]["source_cache_path"])
+        cache = json.loads(cache_path.read_text(encoding="utf-8"))
+        assert h in cache["quality_terminal_skips"]
+
+        # Remove the local FileStats copy and make the source unavailable to
+        # force a still-listed deferred item. The terminal classification is
+        # retained, but this run cannot establish a new complete inventory.
+        cache["torrents"].pop(h)
+        cache["projection_signature"] = None
+        cache_path.write_text(json.dumps(cache), encoding="utf-8")
+
+        class UnavailableClient(FakeClient):
+            def list_torrents(self):
+                return [{"Hash": h, "Title": "Deferred Terminal", "Category": "movie"}]
+
+            def get_torrent(self, torrent_hash):
+                self.get_calls.append(torrent_hash)
+                raise RuntimeError("temporary source failure")
+
+        unavailable = UnavailableClient([source])
+        coordinator = SyncCoordinator(config, unavailable, dry_run=False)
+        assert coordinator.run() == 0
+        cache = json.loads(cache_path.read_text(encoding="utf-8"))
+        assert h in cache["quality_terminal_skips"]
+        for root in (base / "jelly", base / "kodi"):
+            assert h not in json.loads((root / ".torr2strm" / "manifest.json").read_text(encoding="utf-8"))["torrents"]
+
+
+def test_quality_terminal_skip_requires_all_output_manifests_to_drop_hash():
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        h = "f3" * 20
+        source = torrent(h=h, title="No Video Confirmation", category="movie", paths=["info.txt"])
+        client = FakeClient([source])
+        config = cfg(base / "jelly", base / "kodi")
+        with patch.object(SyncCoordinator, "_terminal_skip_cleanup_confirmed", return_value=False):
+            coordinator = SyncCoordinator(config, client, dry_run=False)
+            assert coordinator.run() == 0
+        cache_path = Path(config["sync"]["source_cache_path"])
+        cache = json.loads(cache_path.read_text(encoding="utf-8"))
+        assert h not in cache["quality_terminal_skips"]
+        assert cache["projection_signature"] is None
+
+        # Since cleanup was not confirmed, the next unchanged run must not
+        # bypass classification through FAST_PATH.
+        retry = SyncCoordinator(config, client, dry_run=False)
+        assert retry.run() == 0
+        cache = json.loads(cache_path.read_text(encoding="utf-8"))
+        assert h in cache["quality_terminal_skips"]
+        assert cache["projection_signature"] is not None
+
+
+def test_quality_terminal_skip_policy_fingerprint_normalizes_case_dot_and_duplicates():
+    first = torr2strm_module.quality_terminal_policy_fingerprint({".mkv", ".MP4"})
+    second = torr2strm_module.quality_terminal_policy_fingerprint({"mkv", ".mp4", ".MKV"})
+    assert first == second
+
+
+def test_invalid_quality_terminal_cache_record_is_ignored_without_losing_file_stats_cache():
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        h = "aa" * 20
+        source = torrent(h=h, title="Bad Terminal Cache", category="movie", paths=["note.txt"])
+        client = FakeClient([source])
+        config = cfg(base / "jelly", base / "kodi")
+        assert run(config, client) == 0
+
+        cache_path = Path(config["sync"]["source_cache_path"])
+        cache = json.loads(cache_path.read_text(encoding="utf-8"))
+        assert h in cache["torrents"]
+        cache["quality_terminal_skips"][h]["files_sha256"] = "invalid"
+        cache_path.write_text(json.dumps(cache), encoding="utf-8")
+
+        loaded = torr2strm_module.load_source_cache(
+            cache_path,
+            client.base_url,
+        )
+        assert h in loaded["torrents"]
+        assert loaded["quality_terminal_skips"] == {}
+        assert loaded["quality_terminal_skips_invalid_hashes"] == {h}
+        assert loaded["quality_terminal_skips_invalid_state"] is False
+
+        coordinator = SyncCoordinator(config, client, dry_run=False)
+        assert coordinator.run() == 0
+        repaired = json.loads(cache_path.read_text(encoding="utf-8"))
+        assert repaired["quality_terminal_skips"][h]["files_sha256"] != "invalid"
+
+
+def test_fast_path_reuses_unchanged_managed_output_stat_fingerprints():
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        h = "a4" * 20
+        source = torrent(h=h, title="Fingerprint Film", category="movie", paths=["Fingerprint.mkv"])
+        client = FakeClient([source])
+        config = cfg(base / "jelly", base / "kodi")
+
+        with patch.object(torr2strm_module, "_filesystem_type_for_path", return_value="ext4"):
+            assert run(config, client) == 0
+            cache_path = Path(config["sync"]["source_cache_path"])
+            cache = json.loads(cache_path.read_text(encoding="utf-8"))
+            fingerprints = cache["managed_output_fingerprints"]["outputs"]
+            assert set(fingerprints) == {"jellyfin", "kodi"}
+            # Newly created files are not trusted from stat metadata alone.
+            assert sum(len(value["files"]) for value in fingerprints.values()) == 0
+
+            warm = SyncCoordinator(config, client, dry_run=False)
+            assert warm.run() == 0
+            assert warm.integrity_stats["fingerprint_hits"] == 0
+            assert warm.integrity_stats["content_checks"] == 4
+            assert warm.integrity_stats["fingerprint_fallbacks"] == 4
+
+            warmed_cache = json.loads(cache_path.read_text(encoding="utf-8"))
+            warmed = warmed_cache["managed_output_fingerprints"]["outputs"]
+            assert sum(len(value["files"]) for value in warmed.values()) == 4
+
+            coordinator = SyncCoordinator(config, client, dry_run=False)
+            assert coordinator.run() == 0
+            assert coordinator.integrity_stats["fingerprint_hits"] == 4
+            assert coordinator.integrity_stats["content_checks"] == 0
+            assert coordinator.integrity_stats["fingerprint_fallbacks"] == 0
+
+
+def test_dry_run_fast_path_does_not_persist_new_managed_output_fingerprints():
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        h = "ad" * 20
+        source = torrent(h=h, title="Dry Run Fingerprint", category="movie", paths=["DryRun.mkv"])
+        client = FakeClient([source])
+        config = cfg(base / "jelly", base / "kodi")
+
+        with patch.object(torr2strm_module, "_filesystem_type_for_path", return_value="ext4"):
+            assert run(config, client) == 0
+            cache_path = Path(config["sync"]["source_cache_path"])
+            before = cache_path.read_bytes()
+            before_stat = cache_path.stat()
+            initial = json.loads(before)
+            assert sum(
+                len(output["files"])
+                for output in initial["managed_output_fingerprints"]["outputs"].values()
+            ) == 0
+
+            dry_run = SyncCoordinator(config, client, dry_run=True)
+            assert dry_run.run() == 0
+            assert dry_run.integrity_stats["fingerprint_fallbacks"] == 4
+            assert cache_path.read_bytes() == before
+            assert cache_path.stat().st_mtime_ns == before_stat.st_mtime_ns
+
+
+def test_fast_path_stat_fingerprint_detects_same_size_content_modification():
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        h = "b5" * 20
+        source = torrent(h=h, title="Fingerprint Repair", category="movie", paths=["Repair.mkv"])
+        client = FakeClient([source])
+        config = cfg(base / "jelly", base / "kodi")
+
+        with patch.object(torr2strm_module, "_filesystem_type_for_path", return_value="ext4"):
+            assert run(config, client) == 0
+            warm = SyncCoordinator(config, client, dry_run=False)
+            assert warm.run() == 0
+            root = base / "jelly"
+            manifest = json.loads((root / ".torr2strm" / "manifest.json").read_text(encoding="utf-8"))
+            rel = next(iter(manifest["torrents"][h]["files"]))
+            path = root / rel
+            original = path.read_text(encoding="utf-8")
+            path.write_text("X" + original[1:], encoding="utf-8")
+            assert path.stat().st_size == len(original.encode("utf-8"))
+
+            coordinator = SyncCoordinator(config, client, dry_run=False)
+            assert coordinator.run() == 0
+            assert coordinator.integrity_stats["fingerprint_fallbacks"] >= 1
+            assert coordinator.integrity_stats["content_checks"] >= 1
+            assert path.read_text(encoding="utf-8") == original
+
+
+def test_fast_path_malformed_stat_fingerprint_state_falls_back_to_full_content_reads():
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        h = "d7" * 20
+        source = torrent(h=h, title="Fingerprint Cache Recovery", category="movie", paths=["Cache.mkv"])
+        client = FakeClient([source])
+        config = cfg(base / "jelly", base / "kodi")
+
+        with patch.object(torr2strm_module, "_filesystem_type_for_path", return_value="ext4"):
+            assert run(config, client) == 0
+            warm = SyncCoordinator(config, client, dry_run=False)
+            assert warm.run() == 0
+            cache_path = Path(config["sync"]["source_cache_path"])
+            cache = json.loads(cache_path.read_text(encoding="utf-8"))
+            record = cache["managed_output_fingerprints"]["outputs"]["jellyfin"]["files"]
+            rel = next(path for path, item in record.items() if item["role"] == "strm")
+            record[rel]["stat"] = ["not", "a", "valid", "stat", "tuple"]
+            cache_path.write_text(json.dumps(cache), encoding="utf-8")
+
+            coordinator = SyncCoordinator(config, client, dry_run=False)
+            assert coordinator.run() == 0
+            assert coordinator.integrity_stats["fingerprint_hits"] == 3
+            assert coordinator.integrity_stats["fingerprint_fallbacks"] == 1
+            assert coordinator.integrity_stats["content_checks"] == 1
+            repaired_cache = json.loads(cache_path.read_text(encoding="utf-8"))
+            refreshed = repaired_cache["managed_output_fingerprints"]["outputs"]["jellyfin"]["files"][rel]
+            assert len(refreshed["stat"]) == 6
+
+
+def test_fast_path_fingerprint_is_bound_to_expected_strm_payload():
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        h = "f9" * 20
+        source = torrent(h=h, title="Fingerprint Expected URL", category="movie", paths=["Expected.mkv"])
+        client = FakeClient([source])
+        config = cfg(base / "jelly", base / "kodi")
+
+        with patch.object(torr2strm_module, "_filesystem_type_for_path", return_value="ext4"):
+            assert run(config, client) == 0
+            warm = SyncCoordinator(config, client, dry_run=False)
+            assert warm.run() == 0
+            root = base / "jelly"
+            manifest_path = root / ".torr2strm" / "manifest.json"
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            file_record = next(iter(manifest["torrents"][h]["files"].values()))
+            file_record["url"] = file_record["url"] + "?unexpected=1"
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+            coordinator = SyncCoordinator(config, client, dry_run=False)
+            assert coordinator.run() == 0
+            assert coordinator.integrity_stats["fingerprint_fallbacks"] >= 1
+            assert coordinator.integrity_stats["content_checks"] >= 1
+            repaired = json.loads(manifest_path.read_text(encoding="utf-8"))
+            actual_file_record = next(iter(repaired["torrents"][h]["files"].values()))
+            assert actual_file_record["url"] == f"{client.base_url}/play/{h}/1"
+
+
+def test_fast_path_unsupported_filesystem_uses_full_content_reads():
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        h = "e8" * 20
+        source = torrent(h=h, title="Fingerprint Unsupported FS", category="movie", paths=["Unsupported.mkv"])
+        client = FakeClient([source])
+        config = cfg(base / "jelly", base / "kodi")
+
+        with patch.object(torr2strm_module, "_filesystem_type_for_path", return_value="overlay"):
+            assert run(config, client) == 0
+            coordinator = SyncCoordinator(config, client, dry_run=False)
+            assert coordinator.run() == 0
+            assert coordinator.integrity_stats["fingerprint_hits"] == 0
+            assert coordinator.integrity_stats["fingerprint_unsupported"] == 4
+            assert coordinator.integrity_stats["content_checks"] == 4
+
+
+def test_fast_path_fingerprint_is_bound_to_expected_item_nfo_digest():
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        h = "cd" * 20
+        source = torrent(h=h, title="Fingerprint Expected NFO", category="movie", paths=["ExpectedNfo.mkv"])
+        client = FakeClient([source])
+        config = cfg(base / "jelly", base / "kodi")
+
+        with patch.object(torr2strm_module, "_filesystem_type_for_path", return_value="ext4"):
+            assert run(config, client) == 0
+            warm = SyncCoordinator(config, client, dry_run=False)
+            assert warm.run() == 0
+            root = base / "jelly"
+            manifest_path = root / ".torr2strm" / "manifest.json"
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            file_record = next(iter(manifest["torrents"][h]["files"].values()))
+            nfo_rel = file_record["nfo"]
+            actual_nfo = (root / nfo_rel).read_text(encoding="utf-8")
+            file_record["nfo_sha256"] = "0" * 64
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+            coordinator = SyncCoordinator(config, client, dry_run=False)
+            assert coordinator.run() == 0
+            assert coordinator.integrity_stats["fingerprint_fallbacks"] >= 1
+            assert coordinator.integrity_stats["content_checks"] >= 1
+            repaired = json.loads(manifest_path.read_text(encoding="utf-8"))
+            repaired_record = next(iter(repaired["torrents"][h]["files"].values()))
+            assert repaired_record["nfo_sha256"] == torr2strm_module.sha256_text(actual_nfo)
+
+
+def test_fast_path_detects_deleted_strm_and_recreates_it():
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        h = "de" * 20
+        source = torrent(h=h, title="Fingerprint Deleted STRM", category="movie", paths=["Deleted.mkv"])
+        client = FakeClient([source])
+        config = cfg(base / "jelly", base / "kodi")
+
+        with patch.object(torr2strm_module, "_filesystem_type_for_path", return_value="ext4"):
+            assert run(config, client) == 0
+            warm = SyncCoordinator(config, client, dry_run=False)
+            assert warm.run() == 0
+            root = base / "jelly"
+            manifest = json.loads((root / ".torr2strm" / "manifest.json").read_text(encoding="utf-8"))
+            rel = next(iter(manifest["torrents"][h]["files"]))
+            path = root / rel
+            path.unlink()
+
+            coordinator = SyncCoordinator(config, client, dry_run=False)
+            assert coordinator.run() == 0
+            assert path.is_file()
+            assert path.read_text(encoding="utf-8") == f"{client.base_url}/play/{h}/1"
+
+
+def test_fast_path_stat_fingerprint_detects_atomic_replacement_even_when_content_matches():
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        h = "c6" * 20
+        source = torrent(h=h, title="Fingerprint Atomic", category="movie", paths=["Atomic.mkv"])
+        client = FakeClient([source])
+        config = cfg(base / "jelly", base / "kodi")
+
+        with patch.object(torr2strm_module, "_filesystem_type_for_path", return_value="ext4"):
+            assert run(config, client) == 0
+            warm = SyncCoordinator(config, client, dry_run=False)
+            assert warm.run() == 0
+            root = base / "jelly"
+            manifest = json.loads((root / ".torr2strm" / "manifest.json").read_text(encoding="utf-8"))
+            rel = next(iter(manifest["torrents"][h]["files"]))
+            path = root / rel
+            original = path.read_text(encoding="utf-8")
+            replacement = path.with_name(path.name + ".replacement")
+            replacement.write_text(original, encoding="utf-8")
+            os.chmod(replacement, 0o666)
+            os.replace(replacement, path)
+
+            coordinator = SyncCoordinator(config, client, dry_run=False)
+            assert coordinator.run() == 0
+            assert coordinator.integrity_stats["fingerprint_fallbacks"] >= 1
+            assert coordinator.integrity_stats["content_checks"] >= 1
+            cache = json.loads(Path(config["sync"]["source_cache_path"]).read_text(encoding="utf-8"))
+            refreshed = cache["managed_output_fingerprints"]["outputs"]["jellyfin"]["files"][rel]
+            assert refreshed["stat"][1] == path.stat().st_ino
+
+
+def test_fast_path_permission_change_invalidates_fingerprint_and_is_repaired():
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        h = "ab" * 20
+        source = torrent(h=h, title="Fingerprint Permission", category="movie", paths=["Permission.mkv"])
+        client = FakeClient([source])
+        config = cfg(base / "jelly", base / "kodi")
+
+        with patch.object(torr2strm_module, "_filesystem_type_for_path", return_value="ext4"):
+            assert run(config, client) == 0
+            warm = SyncCoordinator(config, client, dry_run=False)
+            assert warm.run() == 0
+            root = base / "jelly"
+            manifest = json.loads((root / ".torr2strm" / "manifest.json").read_text(encoding="utf-8"))
+            rel = next(iter(manifest["torrents"][h]["files"]))
+            path = root / rel
+            path.chmod(0o600)
+
+            repair = SyncCoordinator(config, client, dry_run=False)
+            assert repair.run() == 0
+            assert (path.stat().st_mode & 0o777) == 0o666
+
+            cache = json.loads(Path(config["sync"]["source_cache_path"]).read_text(encoding="utf-8"))
+            assert rel not in cache["managed_output_fingerprints"]["outputs"]["jellyfin"]["files"]
+
+            verify = SyncCoordinator(config, client, dry_run=False)
+            assert verify.run() == 0
+            assert verify.integrity_stats["content_checks"] >= 1
+
+
+def test_fast_path_never_accepts_symlinked_managed_output_from_stat_fingerprint():
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        h = "bc" * 20
+        source = torrent(h=h, title="Fingerprint Symlink", category="movie", paths=["Symlink.mkv"])
+        client = FakeClient([source])
+        config = cfg(base / "jelly", base / "kodi")
+
+        with patch.object(torr2strm_module, "_filesystem_type_for_path", return_value="ext4"):
+            assert run(config, client) == 0
+            warm = SyncCoordinator(config, client, dry_run=False)
+            assert warm.run() == 0
+
+            root = base / "jelly"
+            manifest = json.loads((root / ".torr2strm" / "manifest.json").read_text(encoding="utf-8"))
+            rel = next(iter(manifest["torrents"][h]["files"]))
+            path = root / rel
+            original = path.with_name(path.name + ".original")
+            path.replace(original)
+            path.symlink_to(original.name)
+
+            coordinator = SyncCoordinator(config, client, dry_run=False)
+            coordinator.managed_output_fingerprints = torr2strm_module.load_source_cache(
+                Path(config["sync"]["source_cache_path"]), client.base_url
+            )["managed_output_fingerprints"]
+            coordinator.integrity_stats = {
+                "content_checks": 0,
+                "fingerprint_hits": 0,
+                "fingerprint_fallbacks": 0,
+                "fingerprint_unsupported": 0,
+            }
+            output = coordinator.outputs[0]
+            assert coordinator._output_manifest_intact(output, output.load_manifest(), {h}) is False
+            assert path.is_symlink()
+            assert original.read_text(encoding="utf-8") == f"{client.base_url}/play/{h}/1"
+
+
 def test_fast_path_detects_modified_tvshow_nfo_and_repairs_it():
     with tempfile.TemporaryDirectory() as td:
         base = Path(td)
@@ -866,6 +1556,13 @@ def test_v1_source_cache_without_file_stats_queue_fields_remains_compatible():
         assert loaded["torrents"] == legacy["torrents"]
         assert "filestats_cursor" not in loaded
         assert loaded["filestats_verification"] == {}
+        assert loaded["quality_terminal_skips"] == {}
+        assert loaded["quality_terminal_skips_invalid_hashes"] == set()
+        assert loaded["quality_terminal_skips_invalid_state"] is False
+        assert loaded["managed_output_fingerprints"] == {
+            "version": torr2strm_module.MANAGED_OUTPUT_FINGERPRINT_VERSION,
+            "outputs": {},
+        }
         cleaned_on_disk = json.loads(path.read_text(encoding="utf-8"))
         assert "filestats_cursor" not in cleaned_on_disk
 
