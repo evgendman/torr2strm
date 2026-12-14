@@ -15,7 +15,7 @@
 - Persist both optional state maps atomically in source-cache v1. Keep manifest v5, NFO v3, TorrServer membership, arr2torr integration, output layout and reverse-deletion behavior unchanged.
 - Add regression tests for policy/inventory invalidation, alternate releases, disappearance/deferred preservation, cleanup-confirmation failure, unchanged stat hits, same-size modification, atomic replacement, malformed state, unsupported filesystems and expected-content binding.
 
-**Local validation:** Python compilation and all 105 tests pass on Python 3.14.4. GitHub pull-request CI and reference-host acceptance are pending. No production installation, timer, config, manifest, output tree, TorrServer inventory or arr2torr database was changed.
+**Local validation:** Python compilation and all 105 tests pass on Python 3.14.4. GitHub PR #28 CI passed on 2026-12-14 using Python 3.13; reference-host acceptance is pending. No production installation, timer, config, manifest, output tree, TorrServer inventory or arr2torr database was changed.
 
 ## 1.4.20
 
