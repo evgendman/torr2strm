@@ -899,7 +899,7 @@ This follow-up is intentionally **non-blocking for v1.4.15**: the released v1.4.
 
 ## Phase 25 — Persist terminal skips for torrents without playable video (implemented in v1.4.22 candidate)
 
-**Status: implementation and local regression coverage complete in the combined v1.4.22 candidate on feature/phase25-26-v1.4.22; not yet published or installed. The original standalone v1.4.21 target is superseded by the combined v1.4.22 delivery. Local compilation and all 105 tests pass; PR CI and production acceptance are pending.** This phase removes repeated file-type classification and repeated error reporting for torrents whose complete, validated FileStats inventory contains no file matching the configured `[sync].video_extensions`. This is a deterministic property of the torrent's metainfo, not a transient media-probing failure. The terminal result is scoped to the exact infohash and the current video-classification policy.
+**Status: implementation and local regression coverage complete in the combined v1.4.22 candidate on feature/phase25-26-v1.4.22; not yet published or installed. The original standalone v1.4.21 target is superseded by the combined v1.4.22 delivery. Local compilation and all 105 tests pass; GitHub PR #28 CI passed on 2026-12-14 using Python 3.13; production acceptance is pending.** This phase removes repeated file-type classification and repeated error reporting for torrents whose complete, validated FileStats inventory contains no file matching the configured `[sync].video_extensions`. This is a deterministic property of the torrent's metainfo, not a transient media-probing failure. The terminal result is scoped to the exact infohash and the current video-classification policy.
 
 ### Problem and current behavior
 
@@ -965,7 +965,7 @@ This follow-up is intentionally **non-blocking for v1.4.15**: the released v1.4.
 
 ## Phase 26 — Reduce repeated FAST_PATH managed-output integrity reads (implemented in v1.4.22 candidate)
 
-**Status: implementation and local regression coverage complete in the combined v1.4.22 candidate on feature/phase25-26-v1.4.22; not yet published or installed. Local compilation and all 105 tests pass; PR CI and reference-host performance/correctness acceptance are pending.** This phase aims to reduce repeated filesystem content reads during the `FAST_PATH` integrity gate without weakening the guarantees that protect Jellyfin and Kodi managed output. The integrity gate remains mandatory; the optimization is to avoid reopening and rereading file contents when a previously verified file can be shown to be unchanged using a reliable filesystem fingerprint.
+**Status: implementation and local regression coverage complete in the combined v1.4.22 candidate on feature/phase25-26-v1.4.22; not yet published or installed. Local compilation and all 105 tests pass; GitHub PR #28 CI passed on 2026-12-14 using Python 3.13; reference-host performance/correctness acceptance is pending.** This phase aims to reduce repeated filesystem content reads during the `FAST_PATH` integrity gate without weakening the guarantees that protect Jellyfin and Kodi managed output. The integrity gate remains mandatory; the optimization is to avoid reopening and rereading file contents when a previously verified file can be shown to be unchanged using a reliable filesystem fingerprint.
 
 ### Problem and measured baseline
 
