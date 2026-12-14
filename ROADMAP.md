@@ -843,7 +843,7 @@ This follow-up is intentionally **non-blocking for v1.4.15**: the released v1.4.
 
 ## Phase 24 — Reuse immutable FileStats from arr2torr SQLite (v1.4.20)
 
-**Status: installed and production-accepted on reference MINI-Ubuntu on 2026-12-14; stable publication is pending merge of PR #27 and the automated release workflow.** The agreed objective is to let torr2strm reuse the validated file inventory already captured by arr2torr, avoiding repeated TorrServer metadata activation for DB-only torrents. This phase changes only torr2strm; the arr2torr schema and runtime behavior are not modified.
+**Status: complete. Stable v1.4.20 was published on 2026-12-14 after PR #27 was merged; tag target `c403c1c99b625c2edeea6f91947010ecc92e55bd`. Main CI and the release workflow passed, and the archive plus SHA256SUMS are attached.** The agreed objective is to let torr2strm reuse the validated file inventory already captured by arr2torr, avoiding repeated TorrServer metadata activation for DB-only torrents. This phase changes only torr2strm; the arr2torr schema and runtime behavior are not modified.
 
 ### Problem and existing contracts
 
@@ -884,7 +884,7 @@ This follow-up is intentionally **non-blocking for v1.4.15**: the released v1.4.
 - [x] Complete live production acceptance during the 2026-12-14 stress test: multiple new hashes entered through the normal Arr workflow; successful FileStats were imported and consumed by torr2strm; SQLite hits warmed the local cache; the representative run required zero `action=get`, `/playlist` or metadata-poll requests.
 - [x] Verify the steady-state path: the next unchanged-inventory run entered `FAST_PATH=true` with 4458 cache hits, zero cache misses, zero TorrServer detail requests, and zero arr2torr SQLite hits/errors. The timer remained enabled/active.
 - [x] Automated regressions cover missing/invalid-row fallback, incompatible schema, unavailable DB, source precedence, and no-resurrection membership behavior. Live fallback faults were not injected into the production database.
-- [ ] Publish only through the documented main-branch release workflow after the reviewed PR is merged.
+- [x] Publish stable v1.4.20 through the documented main-branch workflow after merging PR #27. The `v1.4.20` tag, archive and SHA256SUMS were verified on 2026-12-14.
 
 ### Exit criteria
 
