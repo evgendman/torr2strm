@@ -843,7 +843,7 @@ This follow-up is intentionally **non-blocking for v1.4.15**: the released v1.4.
 
 ## Phase 24 — Reuse immutable FileStats from arr2torr SQLite (v1.4.20)
 
-**Status: implementation in progress.** The agreed objective is to let torr2strm reuse the validated file inventory already captured by arr2torr, avoiding repeated TorrServer metadata activation for DB-only torrents. This phase changes only torr2strm; the arr2torr schema and runtime behavior are not modified.
+**Status: implementation in progress; local regression and GitHub Actions CI passed.** The agreed objective is to let torr2strm reuse the validated file inventory already captured by arr2torr, avoiding repeated TorrServer metadata activation for DB-only torrents. This phase changes only torr2strm; the arr2torr schema and runtime behavior are not modified.
 
 ### Problem and existing contracts
 
@@ -878,7 +878,8 @@ This follow-up is intentionally **non-blocking for v1.4.15**: the released v1.4.
 - [x] Persist successful shared-database hits through the existing local source cache.
 - [x] Add per-run hit/miss/invalid/error counters and structured fallback diagnostics.
 - [x] Add automated tests for successful reuse, local-cache warm-up, read-only access, source precedence, missing row, invalid checksum, unsupported schema, database-unavailable fallback and the no-resurrection membership boundary.
-- [ ] Complete code review, full CI, and reference-host preflight without changing production configuration or stopping the timer.
+- [x] Complete code review and GitHub Actions CI on Python 3.13; local Python 3.14 compilation and all 83 tests also pass. Production configuration and timer remain unchanged.
+- [ ] Complete read-only reference-host preflight against the actual arr2torr database and one eligible live TorrServer inventory item.
 - [ ] After a separately approved deployment window, add the database path to the production config, install the candidate, run a controlled dry-run and verify a deliberate SQLite hit followed by a local-cache hit.
 - [ ] Verify missing/invalid-row fallback, no action=get or /playlist on the successful SQLite path, unchanged Jellyfin/Kodi outputs for a no-op inventory, and timer restoration.
 - [ ] Publish only through the documented main-branch release workflow after review and acceptance.

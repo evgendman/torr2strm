@@ -6,7 +6,9 @@ Target version: **v1.4.20** (not released or deployed).
 
 - Branch: feature/arr2torr-filestats-sqlite-v1.4.20, based on current main commit bb9a94c.
 - Phase 24 adds optional, read-only reuse of arr2torr torrent_file_stats.
-- Initial implementation and integration tests are present; 83 tests pass locally on MINI-Ubuntu.
+- Initial implementation and integration tests are present; all 83 tests pass locally on Python 3.14.4. GitHub Actions CI on Python 3.13 passed for draft PR #27 (compile and test jobs).
+- Draft PR: https://github.com/evgendman/torr2strm/pull/27; commit aa29a3fa5f123f01b0514811b113993312caedfc. Not merged.
+- Read-only live preflight against the production arr2torr SQLite database is pending a user-run sudo diagnostic.
 - Production configuration, installed executable, output trees, manifests, source cache, TorrServer inventory and systemd timer have not been changed.
 
 
