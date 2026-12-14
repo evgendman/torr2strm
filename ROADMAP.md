@@ -959,3 +959,60 @@ This follow-up is intentionally **non-blocking for v1.4.15**: the released v1.4.
 - Do not mark the movie/title or Arr item as terminal; only the exact torrent infohash is classified.
 - Do not delete the source torrent from TorrServer, blocklist it in Radarr/Sonarr, or alter Seerr state as part of this phase.
 - Do not add automatic expiry or periodic retries for a matching terminal record. Re-evaluation is driven by changed evidence/policy or confirmed source disappearance/reappearance.
+
+## Phase 26 — Reduce repeated FAST_PATH managed-output integrity reads (planned for v1.4.22)
+
+**Status: design recorded; implementation not started.** This phase aims to reduce repeated filesystem content reads during the `FAST_PATH` integrity gate without weakening the guarantees that protect Jellyfin and Kodi managed output. The integrity gate remains mandatory; the optimization is to avoid reopening and rereading file contents when a previously verified file can be shown to be unchanged using a reliable filesystem fingerprint.
+
+### Problem and measured baseline
+
+- Before returning `FAST_PATH=true`, `_output_manifest_intact()` checks the current expected hash set against each manifest, validates managed paths/directories and their symlink/permission constraints, and reads managed `.strm` and per-item `.nfo` files to compare their actual contents with the expected STRM payload or NFO digest.
+- The check is intentionally strong: it detects missing, replaced, modified or otherwise invalid managed output and forces normal reconciliation. It must not be removed or replaced by a check that only trusts the manifest.
+- A read-only inspection of the reference-host manifests on 2026-12-14 (about 4,480 torrent records per output) counted 24,071 managed STRM records and 21,790 per-item NFO records across Jellyfin and Kodi. The current integrity routine therefore performs approximately 45,861 file-content reads on a successful fast-path check, in addition to filesystem metadata/path checks. This count excludes shared series-level `tvshow.nfo` handling.
+- Observed fast-path runs around this inventory size took approximately 19–25 seconds. The repeated content reads are a significant part of the steady-state work even when managed outputs have not changed between timer runs.
+
+### Agreed behavior
+
+1. **Preserve the current integrity contract.** Continue checking manifest membership, expected managed paths, regular-file/type constraints, symlink safety, directory validity and permissions. Continue validating the actual STRM payload and NFO content whenever the cached filesystem evidence is absent, stale, inconsistent or insufficient.
+2. **Reuse a verified filesystem fingerprint.** After a file has passed the existing full content check, retain a fingerprint for that exact managed output file. The proposed fingerprint includes at least device, inode, file type/mode, size, `mtime_ns` and `ctime_ns`. A later fast-path check may skip reading the file contents only when a fresh filesystem metadata check confirms that the complete fingerprint is identical to the last successfully content-verified fingerprint.
+3. **Bind the fingerprint to the expected output.** A cached verification is valid only for the same output root/path, file role and expected content. A changed expected STRM URL/payload or NFO digest, a changed manifest ownership record, or a moved/reassigned path must invalidate the cached verification even if the filesystem stat tuple happens to match.
+4. **Fall back conservatively.** If the fingerprint record is missing, malformed, stale, incomplete, or cannot be obtained reliably—or if any stat field differs—perform the existing full content read and comparison. Refresh the fingerprint only after that full check succeeds. An unreadable file or failed full comparison must continue to fail the integrity gate and trigger the existing safe reconciliation behavior.
+5. **Do not trust stat-only evidence on unsuitable filesystems.** The optimization may be used only where the required metadata fields, especially `ctime_ns`, have reliable semantics. If the filesystem or runtime cannot provide that assurance, retain the current content-read verification. The fingerprint is an operational change detector, not a replacement for the manifest or a guarantee against a privileged actor capable of manipulating filesystem metadata.
+6. **Keep the state backward-compatible and failure-safe.** Choose the storage location after reviewing the current manifest/cache contracts. Missing or corrupt optional fingerprint state must cause a full content check, not a failed sync or destructive cleanup. Do not silently make existing manifest v5 files unreadable; if a serialized format/version change is genuinely required, document and justify it explicitly. Persist updates atomically.
+7. **Preserve FAST_PATH decision order and fallback semantics.** A successful stat-fingerprint match may avoid content reads, but it must not bypass the existing inventory projection, manifest membership comparison, directory/path checks or other integrity conditions. Any uncertainty must route to the current full verification path.
+8. **Make the optimization measurable.** Add summary diagnostics sufficient to distinguish files fully content-verified, files accepted through unchanged fingerprints, and files falling back because fingerprints changed or were unusable. Compare fast-path elapsed time and read counts against the 2026-12-14 baseline without weakening the acceptance checks.
+9. **Keep unrelated series/NFO work out of this phase.** Do not add memoization for repeated shared series-level `tvshow.nfo` references, and do not change `MediaInfoResolver` NFO parsing/read behavior here. The per-item NFO content checks that are already part of the general output-integrity gate remain in scope because they are part of `FAST_PATH` validation.
+
+### Implementation tasks
+
+- [ ] Profile and isolate elapsed time and file-read counts for the existing `_output_manifest_intact()` stages on the reference inventory.
+- [ ] Define a deterministic fingerprint record and its binding to output root, path, file role and expected content.
+- [ ] Select a backward-compatible optional persistence location; preserve existing manifest v5/source-cache v1 behavior unless a separately justified format change is necessary.
+- [ ] Reuse a fingerprint only after a fresh metadata check confirms every required field is unchanged.
+- [ ] Retain full content verification for missing, changed, malformed or unsupported fingerprints; refresh state only after successful full verification.
+- [ ] Preserve symlink, file-type, permission, path ownership, manifest membership and output-content checks.
+- [ ] Persist fingerprint updates atomically; treat unavailable/corrupt optional state as a cache miss, never as proof that an output is valid.
+- [ ] Add regression tests for unchanged files, content modification, same-size replacement, atomic replacement, changed expected STRM/NFO content, deleted files, symlinks, permission changes, malformed state, missing state and unsupported filesystem metadata.
+- [ ] Verify on the reference host that unchanged outputs avoid most content reads while any changed or suspicious output is fully checked and reconciled safely.
+- [ ] Update README/CHANGELOG/ROADMAP/current-state documentation when the implementation is released.
+
+### Regression requirements and acceptance
+
+- An unchanged, previously verified regular file with an identical reliable fingerprint may pass without reopening and reading its contents.
+- A changed inode, device, file type/mode, size, `mtime_ns` or `ctime_ns` forces the existing full content verification.
+- A file replaced atomically at the same path is detected and fully checked.
+- A content change that preserves size but changes reliable change metadata is detected and fully checked.
+- A changed expected STRM payload or NFO digest invalidates the old fingerprint and cannot be accepted from the stat cache.
+- Missing, corrupt or incompatible fingerprint state falls back to full content verification and does not invalidate otherwise usable manifests.
+- Deleted, unreadable, non-regular or symlinked managed outputs continue to fail the same integrity conditions as before.
+- Manifest membership changes, torrent additions/removals and projection-signature changes continue to prevent an incorrect fast-path return.
+- On filesystems with unsuitable metadata semantics, torr2strm uses the existing full content-read path.
+- Existing output reconciliation, source-disappearance handling, deferred-item preservation and reverse-deletion safety regressions continue to pass.
+- The measured steady-state fast-path content-read count and elapsed time decrease materially on an unchanged production inventory; correctness tests must pass independently of any performance target.
+
+### Non-goals
+
+- Do not remove `_output_manifest_intact()` or trust manifest records without checking the actual managed filesystem.
+- Do not weaken path, symlink, file-type, permission, manifest-membership or expected-content validation.
+- Do not use this phase to optimize shared series-level `tvshow.nfo` references or `MediaInfoResolver` NFO reads.
+- Do not alter TorrServer inventory/FileStats acquisition, arr2torr integration, media classification, output layout, NFO format or reverse-deletion behavior.
