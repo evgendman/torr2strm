@@ -1,5 +1,16 @@
 # Current state
 
+## Unreleased candidate — v1.4.22
+
+- Branch: feature/phase25-26-v1.4.22, based on current main commit 70d251f87cf3c430047fc94645db838e3bb42a07.
+- Combines Phase 25 and Phase 26 into one candidate release. Phase 25's originally planned standalone v1.4.21 delivery is superseded by this combined v1.4.22 candidate.
+- Phase 25 persists exact-infohash no-video terminal skips in optional source-cache v1 state. Complete validated FileStats, normalized extension policy and classifier revision are required. Output cleanup is verified before persistence; failed cleanup does not establish a reusable projection signature.
+- Phase 26 persists optional stat fingerprints in the same source cache for managed STRM and per-item NFO files. It reuses them only when output root, filesystem type, relative path, role, expected digest and all stat fields (device, inode, mode, size, mtime_ns, ctime_ns) match. Shared series-level tvshow.nfo remains fully read and checked. Unsupported filesystems and every mismatch use the original content-read path.
+- Serialized versions remain source-cache v1, manifest v5 and NFO v3.
+- Local validation on MINI-Ubuntu: Python 3.14.4 compilation passed; all 105 regression tests passed.
+- GitHub PR/CI and live acceptance on the reference production inventory have not yet been performed. Candidate not published, tagged, installed or deployed.
+- Production remains on stable v1.4.20; the installed source, production config, timer, manifests, output trees, TorrServer inventory and arr2torr database were not modified.
+
 ## Current stable release and production acceptance
 
 Current stable version: **v1.4.20**, published on 2026-12-14 through the documented GitHub Actions workflow.
