@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.4.20
+
+**Development candidate — not yet released.**
+
+- Add an optional [arr2torr].database_path setting and read the shared torrent_file_stats table in SQLite read-only mode.
+- Preserve the source order: current TorrServer action=list, local source_cache.json, arr2torr SQLite, then the existing TorrServer action=get /playlist fallback.
+- Validate arr2torr schema version, exact stored JSON SHA-256, hash, file IDs, safe paths and non-negative lengths; preserve the FileStats array order.
+- Use current TorrServer list metadata for title/category/custom fields and use arr2torr only as an immutable FileStats source.
+- Warm the existing local source cache after a successful SQLite hit. Missing, invalid or unavailable SQLite records fall back without changing arr2torr state or the three-attempt TorrServer verification policy.
+- Add source counters and regression coverage for shared-database reuse, read-only access, source priority, cache warm-up, invalid/missing rows, schema mismatch and database-unavailable fallback.
+- Keep source-cache v1, manifest v5 and NFO v3 unchanged.
+
 ## 1.4.19
 
 - Remove the persistent FileStats cursor. Each run selects the first eligible torrents in the current TorrServer `action=list` order.

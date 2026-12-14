@@ -2,40 +2,24 @@
 
 ## Source of truth and processing path
 
-TorrServer is the sole source of truth for torrent membership, info hash, category and mutable metadata. Every run reads current membership and mutable fields through action=list. The synchronizer uses top-level FileStats from the list item when available; otherwise it reuses a validated complete FileStats inventory cached by infohash in /var/lib/torr2strm/source_cache.json. The separate source cache stores only file IDs, relative paths, lengths and original order—not title, category, IDs or custom metadata. New/uncached torrents retain the action=get and metadata-load fallback. The synchronizer then reuses cached NFO streamdetails where available and reconciles independent Jellyfin and Kodi/Elementum projections. After a successful full pass it records an inventory/config signature. A later run may skip quality resolution and output planning only if that signature still matches and every manifest-owned STRM, NFO (including shared tvshow.nfo content hashes), directory and permission validates without symlinked managed paths; any drift falls back to normal reconciliation and self-repair.
+TorrServer is the sole source of truth for torrent membership, info hash, category and mutable metadata. Every run reads current membership and mutable fields through action=list. FileStats are selected in this order: valid nested or top-level data already present in the current action=list response, the local infohash-keyed source cache, the optional read-only arr2torr SQLite table, then the existing action=get/metadata-load fallback. The arr2torr database supplies only immutable FileStats; it cannot establish membership or override current TorrServer metadata. The separate source cache stores only file IDs, relative paths, lengths and original order—not title, category, IDs or custom metadata. New/uncached torrents retain the action=get and metadata-load fallback. The synchronizer then reuses cached NFO streamdetails where available and reconciles independent Jellyfin and Kodi/Elementum projections. After a successful full pass it records an inventory/config signature. A later run may skip quality resolution and output planning only if that signature still matches and every manifest-owned STRM, NFO (including shared tvshow.nfo content hashes), directory and permission validates without symlinked managed paths; any drift falls back to normal reconciliation and self-repair.
 
 ## Missing FileStats admission and retry state
 
-The full `action=list` inventory is fetched on every run. A per-run cap applies only after the current list item and the local source cache have both been checked for a complete, validated FileStats inventory:
+The full TorrServer action=list inventory is fetched on every run. FileStats availability is checked in source-priority order before a torrent can enter the per-run acquisition cap:
 
-- A cache hit is processed without a count limit.
-- Valid FileStats embedded in the current `action=list` item are processed without a count limit and do not trigger a detail request.
-- Only a torrent missing valid FileStats from both sources enters the limited acquisition queue. The default `[sync].max_torrents_missing_filestats_per_run` is 75; zero disables the cap. Eligible torrents are selected in the order returned by TorrServer `action=list`.
-- The service selects the first eligible entries in current `action=list` order. Successful acquisitions are cached and disappear from the missing queue on the next run. An unsuccessful completed acquisition remains at the front and is retried in the next run; after the third failure it becomes terminal and no longer consumes a slot. Items deferred only by the cap retain managed Jellyfin/Kodi output and do not increment the verification-attempt counter.
-- A successful full inventory remains authoritative for disappearance cleanup. Skipped/terminal items still present in `action=list` are never mistaken for removed torrents.
+1. Valid FileStats already present in the current action=list response, including nested and top-level forms.
+2. A complete, validated local source_cache.json entry keyed by infohash.
+3. When configured, a complete, validated row from arr2torr's read-only SQLite torrent_file_stats table.
+4. Only when all configured sources miss or return invalid data does the torrent enter the bounded TorrServer acquisition queue.
 
-The existing source-cache v1 JSON receives the `filestats_verification` field. The obsolete `filestats_cursor` field from v1.4.18 is ignored when loading an existing cache and omitted on the next write. Existing FileStats cache entries and the manifest/NFO schemas are retained. The verification counter is per infohash and counts completed unsuccessful FileStats-acquisition windows, not individual HTTP requests or polls. Up to three completed failures are allowed: the first two wait for a later run; the third becomes terminal. An interrupted window and service-wide connectivity, authentication, rate-limit or API errors do not consume an attempt. A terminal hash is not automatically queried and does not occupy a batching slot. If valid FileStats become available in a later list response, the terminal state is cleared; if the full inventory confirms disappearance, its retry state is pruned.
+A local cache hit or arr2torr SQLite hit is processed without a count limit. A successful arr2torr hit is immediately normalized into a TorrentSnapshot and written through the existing local source-cache v1 format. It therefore becomes a local cache hit on the next run. arr2torr supplies immutable FileStats only; title, category, provider IDs, quality/custom metadata and magnet are refreshed from the current TorrServer list item.
 
+The default sync.max_torrents_missing_filestats_per_run is 75; zero disables the cap. Eligible torrents are selected in current TorrServer action=list order. Successful TorrServer acquisitions are cached and leave the missing queue on the next run. An unsuccessful completed acquisition remains at the front and is retried in the next run; after the third failure it becomes terminal and no longer consumes a slot. Items deferred only by the cap retain managed Jellyfin/Kodi output and do not increment the verification-attempt counter.
 
+A missing SQLite row is a normal miss. A database access/busy/WAL error or invalid row is logged and falls back to TorrServer; SQLite errors do not themselves consume a per-torrent FileStats verification attempt. The arr2torr reader uses SQLite read-only URI mode and PRAGMA query_only=ON; it never creates or migrates the database.
 
-
-```text
-TorrServer action=list inventory + current custom metadata
-        ↓
-top-level FileStats → infohash-keyed cached FileStats → action=get/metadata-load fallback
-        ↓
-category only from current TorrServer category field (unknown → _uncategorized)
-        ↓
-read embedded dimensions / structured resolution / title and file-path markers already present in TorrServer data
-        ↓
-if usable embedded video dimensions exist, classify from dimensions; otherwise a clear 4K/2160p title marker may select 4K
-        ↓
-reuse exact-file NFO streamdetails where available; never probe
-        ↓
-write STRM + NFO
-        ↓
-Jellyfin output (existing paths) + normalized Kodi output
-```
+A successful full TorrServer inventory remains authoritative for disappearance cleanup. Skipped/terminal items still present in action=list are never mistaken for removed torrents. arr2torr database membership is never used to reintroduce a torrent that is absent from the current TorrServer inventory.
 
 ## Category, quality, identity and display labels
 

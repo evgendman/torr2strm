@@ -1,5 +1,15 @@
 # Current state
 
+## Development candidate
+
+Target version: **v1.4.20** (not released or deployed).
+
+- Branch: feature/arr2torr-filestats-sqlite-v1.4.20, based on current main commit bb9a94c.
+- Phase 24 adds optional, read-only reuse of arr2torr torrent_file_stats.
+- Initial implementation and integration tests are present; 83 tests pass locally on MINI-Ubuntu.
+- Production configuration, installed executable, output trees, manifests, source cache, TorrServer inventory and systemd timer have not been changed.
+
+
 ## Stable release
 
 Current stable version: **v1.4.19**.

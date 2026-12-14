@@ -2,6 +2,8 @@
 
 Current stable software release: **1.4.19**.
 
+Development candidate: **1.4.20**, implementing Phase 24 (optional arr2torr SQLite FileStats reuse). It is not published or installed. The planned integration keeps manifest v5, NFO v3 and source-cache v1 unchanged.
+
 - Official tag/release: https://github.com/evgendman/torr2strm/releases/tag/v1.4.19
 - Tag target: 65966aea60c6633824ed0d5635fd1b1d09a15e1e
 - Published: 2026-12-11
@@ -12,7 +14,7 @@ Current stable software release: **1.4.19**.
 
 | Version domain | Current value | Meaning |
 |---|---:|---|
-| Application | 1.4.19 | Software release version in VERSION, RELEASE_VERSION and torr2strm.py |
+| Application | 1.4.19 stable / 1.4.20 development | Candidate branch version markers identify the development candidate; main remains 1.4.19 until reviewed merge. |
 | Manifest schema | v5 | On-disk Jellyfin/Kodi synchronization manifest |
 | NFO format | v3 | Format of generated NFO content |
 | Source cache | v1 | Separate FileStats inventory and per-hash verification cache |
