@@ -1,17 +1,18 @@
 # Version model
 
-Current stable software release target: **1.4.20** (Phase 24, production-accepted; publication is automated by PR #27 merge). The optional arr2torr SQLite FileStats integration is installed and exercised on reference MINI-Ubuntu. It keeps manifest v5, NFO v3 and source-cache v1 unchanged.
+Current stable software release: **1.4.20**, published on 2026-12-14. Phase 24's optional arr2torr SQLite FileStats integration is installed and production-accepted on reference MINI-Ubuntu. It keeps manifest v5, NFO v3 and source-cache v1 unchanged.
 
-- Previous official tag/release: https://github.com/evgendman/torr2strm/releases/tag/v1.4.19 (published 2026-12-11).
-- v1.4.20 implementation PR: https://github.com/evgendman/torr2strm/pull/27.
-- GitHub PR CI and local validation: compilation and all 83 tests passed. Stable v1.4.20 tag/release is created by the main-branch release workflow after PR merge.
+- Official tag/release: https://github.com/evgendman/torr2strm/releases/tag/v1.4.20.
+- Tag target: `c403c1c99b625c2edeea6f91947010ecc92e55bd`; published 2026-12-14.
+- PR #27, main-branch CI and release workflow: merged/passed. Archive and SHA256SUMS are attached.
+- Previous release: v1.4.19, published 2026-12-11.
 - Reference MINI-Ubuntu: v1.4.20 installed and accepted in production stress testing on 2026-12-14; timer enabled/active.
 
 ## Independent version domains
 
 | Version domain | Current value | Meaning |
 |---|---:|---|
-| Application | 1.4.20 production-accepted / pending automated publication | The installed and reviewed candidate is 1.4.20; the main-branch merge triggers the stable tag/release workflow. |
+| Application | 1.4.20 stable | Published stable release, installed and production-accepted on reference MINI-Ubuntu. |
 | Manifest schema | v5 | On-disk Jellyfin/Kodi synchronization manifest |
 | NFO format | v3 | Format of generated NFO content |
 | Source cache | v1 | Separate FileStats inventory and per-hash verification cache |
