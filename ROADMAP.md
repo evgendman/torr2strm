@@ -945,6 +945,7 @@ This follow-up is intentionally **non-blocking for v1.4.15**: the released v1.4.
 - Phase 27 evidence: `arr2torr_pending_skipped=1`; `source_requests=list:1,get:0,playlist:0,polls:0`. No TorrServer detail retrieval or polling was performed in this pass. Shared DB errors/invalid records/misses were all zero.
 - Integrity evidence: `integrity_content_checks=494`, `integrity_fingerprint_hits=54370`, `integrity_fingerprint_fallbacks=0`, `integrity_fingerprint_unsupported=0`; `fast_path=false`, elapsed `92.69s`. The first run after installation established the projection state; steady-state FAST_PATH is left for the next unchanged timer run.
 - After the run, the service was inactive with successful exit status and the timer showed the next activation at `17:54:40 +05`.
+- Release finalization: `CHANGELOG.md` and the published GitHub Release description were synchronized from the same version section. Release metadata is stable (`draft=false`, `prerelease=false`); tag `v1.4.23` still points to the original Phase 27 merge commit and both release asset digests are unchanged. The notes-sync workflow completed successfully (run #1), and repository CI passed after the documentation update (run #329).
 
 ### Regression requirements and acceptance
 
@@ -1068,6 +1069,7 @@ This follow-up is intentionally **non-blocking for v1.4.15**: the released v1.4.
 - [x] Review merged PR #29 and CI; GitHub CI run #323 and stable release workflow run #23 succeeded. Publish stable v1.4.23 through the normal RELEASE_VERSION trigger.
 - [x] Install the official archive on reference MINI-Ubuntu after verifying SHA256SUMS; create a pre-install backup; preserve production config, manifests, output trees, TorrServer inventory, arr2torr database and source cache.
 - [x] Complete the controlled dry-run and first production sync; confirm pending-hash deferral, zero TorrServer detail/playlist/poll requests in the pass, unchanged outputs, and successful timer operation.
+- [x] Finalize `CHANGELOG.md` and synchronize the published stable GitHub Release description from that version section using the dedicated notes-sync workflow; retain the existing tag target and release assets unchanged.
 - [ ] On the next unchanged periodic pass, confirm that FAST_PATH is restored with the pending-hash projection signature. The initial post-install production pass correctly bootstrapped the signature with fast_path=false.
 
 ### Regression requirements and acceptance
