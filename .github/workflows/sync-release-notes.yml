@@ -53,9 +53,9 @@ jobs:
 
       - name: Update published stable release description
         env:
-          GH_TOKEN: \${{ github.token }}
-          RELEASE_TAG: \${{ steps.notes.outputs.tag }}
-          NOTES_FILE: \${{ steps.notes.outputs.notes_file }}
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.notes.outputs.tag }}
+          NOTES_FILE: ${{ steps.notes.outputs.notes_file }}
         shell: bash
         run: |
           set -euo pipefail
