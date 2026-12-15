@@ -938,6 +938,14 @@ This follow-up is intentionally **non-blocking for v1.4.15**: the released v1.4.
 - [x] Update README/CHANGELOG/ROADMAP/current-state documentation for the implemented behavior when preparing the release.
 - [x] Keep source-cache v1, manifest v5 and NFO v3 unchanged unless implementation proves a serialized-format change is unavoidable and separately justified.
 
+### Production deployment record — 2026-12-15
+
+- Installed version: `1.4.23`; installer exit code `0`; dry-run succeeded; `torr2strm.timer` is active/enabled. The oneshot service returned `Result=success` and `ExecMainStatus=0`, then became inactive as expected.
+- First timer-driven production pass: `2026-12-15 17:49:27 +05`; `torrents=5163`, `quality_ready=5151`, `quality_terminal_skipped=11`, `quality_unresolved=0`, `created=0`, `updated=0`, `unchanged=10302`, `failed=0`.
+- Phase 27 evidence: `arr2torr_pending_skipped=1`; `source_requests=list:1,get:0,playlist:0,polls:0`. No TorrServer detail retrieval or polling was performed in this pass. Shared DB errors/invalid records/misses were all zero.
+- Integrity evidence: `integrity_content_checks=494`, `integrity_fingerprint_hits=54370`, `integrity_fingerprint_fallbacks=0`, `integrity_fingerprint_unsupported=0`; `fast_path=false`, elapsed `92.69s`. The first run after installation established the projection state; steady-state FAST_PATH is left for the next unchanged timer run.
+- After the run, the service was inactive with successful exit status and the timer showed the next activation at `17:54:40 +05`.
+
 ### Regression requirements and acceptance
 
 - A complete FileStats inventory containing only non-video files creates one terminal record on the first successful full reconciliation.
@@ -1024,7 +1032,7 @@ This follow-up is intentionally **non-blocking for v1.4.15**: the released v1.4.
 
 ## Phase 27 — Defer hashes owned by arr2torr pending_adds (v1.4.23)
 
-**Status: implementation and local regression coverage complete on feature/phase27-arr2torr-pending-v1.4.23; 112 tests and Python 3.14.4 compilation pass on reference MINI-Ubuntu. GitHub PR CI, stable publication and production deployment are pending.** This phase removes duplicate TorrServer metadata activation while arr2torr is already responsible for obtaining and validating a torrent's FileStats. It changes torr2strm only; arr2torr's code, database schema, timers, quotas and retry policy remain unchanged.
+**Status: merged as PR #29; all 112 regression tests and Python 3.14.4 compilation pass; GitHub CI (run #323) and the stable release workflow (run #23) succeeded; v1.4.23 was published and deployed on reference MINI-Ubuntu on 2026-12-15.** The official release archive checksum was verified, the pre-install backup was created, the installer and dry-run completed successfully, and the production timer was restored and confirmed active. The first timer-driven production sync completed successfully at 17:49:27 +05; its measured result is recorded below. This phase removes duplicate TorrServer metadata activation while arr2torr is already responsible for obtaining and validating a torrent's FileStats. It changes torr2strm only; arr2torr's code, database schema, timers, quotas and retry policy remain unchanged.
 
 ### Problem and ownership contract
 
@@ -1057,9 +1065,10 @@ This follow-up is intentionally **non-blocking for v1.4.15**: the released v1.4.
 - [x] Add separate arr2torr_pending_skipped summary accounting; exclude pending-only deferrals from quality_unresolved/failed.
 - [x] Preserve the existing fallback for absent hashes and an unavailable/incompatible pending lookup; never enumerate the entire pending table.
 - [x] Add regressions for all four pending statuses, atomic transition to shared FileStats, read-only access, no TorrServer detail work, preserved manifests, pending-only FAST_PATH and no-pending fallback.
-- [ ] Review merged PR CI and release workflow; publish stable v1.4.23 using the normal RELEASE_VERSION trigger.
-- [ ] Install the official archive on reference MINI-Ubuntu with code/config/unit backups, preserving production config, manifests, output trees, TorrServer inventory, arr2torr database and source cache.
-- [ ] Run the controlled dry-run and production sync; confirm pending skips, zero detail requests for those hashes, correct FileStats pickup after arr2torr confirmation, preserved existing outputs and stable timer operation.
+- [x] Review merged PR #29 and CI; GitHub CI run #323 and stable release workflow run #23 succeeded. Publish stable v1.4.23 through the normal RELEASE_VERSION trigger.
+- [x] Install the official archive on reference MINI-Ubuntu after verifying SHA256SUMS; create a pre-install backup; preserve production config, manifests, output trees, TorrServer inventory, arr2torr database and source cache.
+- [x] Complete the controlled dry-run and first production sync; confirm pending-hash deferral, zero TorrServer detail/playlist/poll requests in the pass, unchanged outputs, and successful timer operation.
+- [ ] On the next unchanged periodic pass, confirm that FAST_PATH is restored with the pending-hash projection signature. The initial post-install production pass correctly bootstrapped the signature with fast_path=false.
 
 ### Regression requirements and acceptance
 
