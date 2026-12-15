@@ -45,4 +45,4 @@ Do not deploy merely because the tag exists. Verify the archive and tests first,
 
 ## Current baseline
 
-The current stable release is [v1.4.20](https://github.com/evgendman/torr2strm/releases/tag/v1.4.20), published on 2026-12-14. Its tag points to main commit `c403c1c99b625c2edeea6f91947010ecc92e55bd`. PR #27 was merged; main-branch CI and the release workflow passed, and the official archive plus SHA256SUMS are attached. The tag and release were created automatically by the documented `RELEASE_VERSION` workflow. This is the reference publication pattern for future releases.
+The current stable release is v1.4.22, published on 2026-12-14. Its tag points to main commit fd2bb939b76ca36f963dc86809ade573d5527367. PR #28 was merged; main-branch CI and the release workflow passed, and the official archive plus SHA256SUMS are attached. The tag and release were created automatically by the documented RELEASE_VERSION workflow. This is the reference publication pattern for future releases.

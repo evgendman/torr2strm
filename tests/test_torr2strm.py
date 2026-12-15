@@ -175,7 +175,7 @@ def torrent(h="a" * 40, title="Film", category="movie", paths=None, lengths=None
 
 
 def create_arr2torr_db(path, torrent_hash, files, *, schema_version=1, checksum_override=None):
-    """Create the public arr2torr torrent_file_stats contract for integration tests."""
+    """Create the public arr2torr SQLite contract used by integration tests."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     with sqlite3.connect(path) as connection:
@@ -197,19 +197,56 @@ def create_arr2torr_db(path, torrent_hash, files, *, schema_version=1, checksum_
             )
             """
         )
-        files_json = json.dumps(
-            files, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+        connection.execute(
+            """
+            CREATE TABLE pending_adds (
+                hash TEXT PRIMARY KEY,
+                source TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending'
+            )
+            """
         )
-        checksum = checksum_override or hashlib.sha256(files_json.encode("utf-8")).hexdigest()
+        if files is not None:
+            files_json = json.dumps(
+                files, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+            )
+            checksum = checksum_override or hashlib.sha256(files_json.encode("utf-8")).hexdigest()
+            connection.execute(
+                """
+                INSERT INTO torrent_file_stats
+                    (hash, schema_version, files_json, files_sha256, captured_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (torrent_hash, schema_version, files_json, checksum, "2026-12-14T06:00:00+00:00"),
+            )
+    return path
+
+
+def add_arr2torr_pending(path, torrent_hash, status="pending"):
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            "INSERT INTO pending_adds (hash, source, status) VALUES (?, ?, ?)",
+            (torrent_hash, "radarr-1080", status),
+        )
+
+
+def resolve_arr2torr_pending_with_file_stats(path, torrent_hash, files):
+    files_json = json.dumps(
+        files, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+    )
+    checksum = hashlib.sha256(files_json.encode("utf-8")).hexdigest()
+    with sqlite3.connect(path) as connection:
+        connection.execute("BEGIN IMMEDIATE")
         connection.execute(
             """
             INSERT INTO torrent_file_stats
                 (hash, schema_version, files_json, files_sha256, captured_at)
-            VALUES (?, ?, ?, ?, ?)
+            VALUES (?, 1, ?, ?, ?)
             """,
-            (torrent_hash, schema_version, files_json, checksum, "2026-12-14T06:00:00+00:00"),
+            (torrent_hash, files_json, checksum, "2026-12-15T00:00:00+00:00"),
         )
-    return path
+        connection.execute("DELETE FROM pending_adds WHERE hash = ?", (torrent_hash,))
+
 
 
 def attach_existing_probe(t, payload):
@@ -346,6 +383,163 @@ def test_arr2torr_sqlite_bad_checksum_falls_back_to_torrserver():
         assert client.get_calls == [h]
 
 
+@pytest.mark.parametrize(
+    "status",
+    ["pending", "retry_wait", "verification_retry_wait", "failed"],
+)
+def test_arr2torr_pending_hash_skips_all_torrserver_filestats_work(status):
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        h = "ab" * 20
+        source = torrent(h=h, title="Arr2Torr Pending Film", category="movie")
+        source.pop("FileStats")
+        db_path = create_arr2torr_db(base / "arr-state.db", h, None)
+        add_arr2torr_pending(db_path, h, status)
+        config = cfg(base / "jelly", base / "kodi")
+        config["arr2torr"] = {"database_path": str(db_path)}
+        client = FakeClient([source])
+
+        coordinator = SyncCoordinator(config, client, dry_run=True)
+        coordinator.filestats_verification[h] = {
+            "attempt_count": 3, "status": "failed", "last_error": "old local terminal result",
+        }
+        snapshots, deferred = coordinator._get_snapshot_list()
+
+        assert snapshots == []
+        assert deferred == {h}
+        assert coordinator.arr2torr_pending_hashes == {h}
+        assert h not in coordinator.filestats_verification
+        assert coordinator.source_stats["arr2torr_pending_skipped"] == 1
+        assert coordinator.source_stats["arr2torr_db_misses"] == 0
+        assert coordinator.source_stats["missing_filestats"] == 0
+        assert coordinator.source_stats["selected_filestats"] == 0
+        assert coordinator.source_stats["action_get"] == 0
+        assert coordinator.source_stats["playlist_loads"] == 0
+        assert coordinator.source_stats["metadata_poll_gets"] == 0
+        assert client.get_calls == []
+        assert h not in coordinator.filestats_verification
+
+
+def test_arr2torr_pending_removal_reenables_fallback_after_clearing_old_local_failure():
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        h = "de" * 20
+        source = torrent(h=h, title="Pending Cleared Film", category="movie")
+        db_path = create_arr2torr_db(base / "arr-state.db", h, None)
+        add_arr2torr_pending(db_path, h, "failed")
+        config = cfg(base / "jelly", base / "kodi")
+        config["arr2torr"] = {"database_path": str(db_path)}
+        client = FakeClient([source])
+        coordinator = SyncCoordinator(config, client, dry_run=True)
+        coordinator.filestats_verification[h] = {
+            "attempt_count": 3, "status": "failed", "last_error": "previous torr2strm terminal",
+        }
+
+        snapshots, deferred = coordinator._get_snapshot_list()
+        assert snapshots == []
+        assert deferred == {h}
+        assert h not in coordinator.filestats_verification
+        assert client.get_calls == []
+
+        with sqlite3.connect(db_path) as connection:
+            connection.execute("DELETE FROM pending_adds WHERE hash = ?", (h,))
+
+        snapshots, deferred = coordinator._get_snapshot_list()
+        assert len(snapshots) == 1
+        assert deferred == set()
+        assert client.get_calls == [h]
+        assert coordinator.source_stats["action_get"] >= 1
+
+
+def test_arr2torr_pending_hash_becomes_available_after_atomic_confirmation():
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        h = "bc" * 20
+        source = torrent(h=h, title="Arr2Torr Eventually Ready Film", category="movie")
+        source.pop("FileStats")
+        files = [{"id": 13, "path": "Eventually.Ready.mkv", "length": 321}]
+        db_path = create_arr2torr_db(base / "arr-state.db", h, None)
+        add_arr2torr_pending(db_path, h, "failed")
+        config = cfg(base / "jelly", base / "kodi")
+        config["arr2torr"] = {"database_path": str(db_path)}
+        client = FakeClient([source])
+
+        waiting = SyncCoordinator(config, client, dry_run=True)
+        snapshots, deferred = waiting._get_snapshot_list()
+        assert snapshots == []
+        assert deferred == {h}
+        assert client.get_calls == []
+
+        # Model arr2torr's confirm_pending transaction: store validated FileStats
+        # and remove the pending row atomically. The next sync must consume SQLite.
+        resolve_arr2torr_pending_with_file_stats(db_path, h, files)
+        recovered = SyncCoordinator(config, client, dry_run=True)
+        snapshots, deferred = recovered._get_snapshot_list()
+
+        assert deferred == set()
+        assert len(snapshots) == 1
+        assert [item.file_id for item in snapshots[0].files] == [13]
+        assert recovered.source_stats["arr2torr_db_hits"] == 1
+        assert recovered.source_stats["arr2torr_pending_skipped"] == 0
+        assert client.get_calls == []
+
+
+def test_arr2torr_pending_only_deferral_can_reach_fast_path_and_preserve_manifests(caplog):
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        h = "cd" * 20
+        original = torrent(
+            h=h, title="Pending Fast Path Film", category="movie",
+            paths=["Pending.Fast.Path.mkv"], data={"tmdbId": 4456},
+        )
+        config = cfg(base / "jelly", base / "kodi")
+        db_path = create_arr2torr_db(base / "arr-state.db", h, None)
+        config["arr2torr"] = {"database_path": str(db_path)}
+
+        first_client = FakeClient([original])
+        first = SyncCoordinator(config, first_client, dry_run=False)
+        assert first.run() == 0
+        # FakeClient exposes status without FileStats unless specifically
+        # overridden, so an initial action=get is expected in this setup.
+        first_client.get_calls.clear()
+
+        # Remove only the local FileStats cache entry to model an inventory item
+        # whose metadata is currently unavailable while arr2torr owns its retry.
+        source_cache_path = Path(config["sync"]["source_cache_path"])
+        cache = json.loads(source_cache_path.read_text(encoding="utf-8"))
+        cache["torrents"].pop(h, None)
+        source_cache_path.write_text(
+            json.dumps(cache, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+        add_arr2torr_pending(db_path, h, "failed")
+        pending_source = dict(original)
+        pending_source.pop("FileStats")
+        pending_client = FakeClient([pending_source])
+
+        caplog.set_level(logging.INFO)
+        second = SyncCoordinator(config, pending_client, dry_run=False)
+        assert second.run() == 0
+        assert second.arr2torr_pending_hashes == {h}
+        assert second.source_stats["arr2torr_pending_skipped"] == 1
+        assert pending_client.get_calls == []
+        assert "FAST_PATH" not in caplog.text
+
+        # The pending set is now part of the stored projection signature. An
+        # unchanged third run verifies the retained manifests and takes FAST_PATH.
+        caplog.clear()
+        third = SyncCoordinator(config, pending_client, dry_run=False)
+        assert third.run() == 0
+        assert "FAST_PATH inventory=1" in caplog.text
+        assert third.source_stats["arr2torr_pending_skipped"] == 1
+        assert pending_client.get_calls == []
+        for output in ("jelly", "kodi"):
+            manifest = json.loads(
+                (base / output / ".torr2strm" / "manifest.json").read_text(encoding="utf-8")
+            )
+            assert h in manifest["torrents"]
+
+
 def test_arr2torr_sqlite_missing_row_falls_back_to_torrserver():
     with tempfile.TemporaryDirectory() as td:
         base = Path(td)
@@ -445,7 +639,18 @@ def test_arr2torr_reader_opens_database_read_only():
         try:
             with pytest.raises(sqlite3.OperationalError):
                 reader.connection.execute("DELETE FROM torrent_file_stats")
-            files, captured_at = reader.get(h)
+            with pytest.raises(sqlite3.OperationalError):
+                reader.connection.execute(
+                    "DELETE FROM pending_adds WHERE hash = ?", (h,),
+                )
+            query_plan = reader.connection.execute(
+                "EXPLAIN QUERY PLAN SELECT 1 FROM pending_adds WHERE hash = ? LIMIT 1",
+                (h,),
+            ).fetchone()
+            assert "INDEX" in str(query_plan["detail"]).upper()
+            lookup_result, pending = reader.lookup(h)
+            assert pending is False
+            files, captured_at = lookup_result
             assert [item["Id"] for item in files] == [2]
             assert captured_at == "2026-12-14T06:00:00+00:00"
         finally:

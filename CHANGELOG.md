@@ -1,8 +1,22 @@
 # Changelog
 
+## 1.4.23
+
+Unreleased candidate — Phase 27 implementation on feature/phase27-arr2torr-pending-v1.4.23; publication and production rollout pending.
+
+- Treat any infohash present in arr2torr pending_adds as arr2torr-owned while that row exists, without filtering on status (pending, retry_wait, verification_retry_wait or failed). torr2strm does not start its own TorrServer action=get, playlist, metadata activation or poll sequence for such a hash when its FileStats are absent from current list/local cache sources.
+- Query pending_adds by hash using its primary-key index, only after current action=list and local source-cache FileStats are unavailable. Read the pending state and torrent_file_stats in one SQLite read transaction; keep the existing read-only URI and PRAGMA query_only=ON contract. Do not scan the pending table, migrate it, or modify arr2torr.
+- Do not persist a torr2strm-local terminal marker for a pending hash and do not consume its local FileStats retry attempts; clear any older local acquisition-failure marker so the normal fallback resumes if arr2torr relinquishes the hash without FileStats. A row in failed remains deferred until arr2torr requeues and successfully confirms it; after atomic FileStats persistence and pending-row deletion, the next torr2strm run consumes the shared FileStats row.
+- Preserve existing managed output and manifest records while a hash is arr2torr-pending. Include the pending-hash set in the inventory projection signature; permit FAST_PATH when pending hashes are the only deferred inventory members and all remaining output/manifest integrity checks pass.
+- Report arr2torr_pending_skipped separately from unresolved/failed FileStats acquisition. Preserve the existing TorrServer fallback for hashes with no pending row, including manual additions.
+- Add regressions for every pending status including failed, indexed read-only lookup, atomic pending-to-FileStats transition, no TorrServer detail/playlist/poll requests, preserved output manifests, pending-only FAST_PATH, and fallback for hashes without a pending row.
+- Keep source-cache v1, manifest v5, NFO v3 and the arr2torr database schema unchanged.
+
+Local validation: Python 3.14.4 compilation passed and all 111 regression tests passed on MINI-Ubuntu. GitHub CI and reference-host release acceptance are pending.
+
 ## 1.4.22
 
-**Unreleased candidate — implementation prepared on feature/phase25-26-v1.4.22; not yet published or installed.**
+**Stable release published on 2026-12-14 as GitHub Release v1.4.22, tag target fd2bb939b76ca36f963dc86809ade573d5527367.**
 
 - Persist deterministic no_playable_video_files terminal classifications in the existing source-cache v1, keyed by full infohash and guarded by fingerprints of the complete validated FileStats inventory, normalized video-extension policy and classifier revision.
 - Reuse a matching terminal skip without rescanning its FileStats for playable video, repeating quality/NFO preparation, or emitting repeated QUALITY_SKIP errors. Report quality_terminal_skipped separately; exclude deterministic skips from quality_unresolved and failed.
@@ -15,7 +29,7 @@
 - Persist both optional state maps atomically in source-cache v1. Keep manifest v5, NFO v3, TorrServer membership, arr2torr integration, output layout and reverse-deletion behavior unchanged.
 - Add regression tests for policy/inventory invalidation, alternate releases, disappearance/deferred preservation, cleanup-confirmation failure, unchanged stat hits, same-size modification, atomic replacement, malformed state, unsupported filesystems and expected-content binding.
 
-**Local validation:** Python compilation and all 105 tests pass on Python 3.14.4. GitHub PR #28 CI passed on 2026-12-14 using Python 3.13; reference-host acceptance is pending. No production installation, timer, config, manifest, output tree, TorrServer inventory or arr2torr database was changed.
+**Validation and deployment:** Python 3.14.4 compilation and all 105 regression tests passed; PR #28 CI passed on Python 3.13. Stable v1.4.22 was deployed to reference MINI-Ubuntu on 2026-12-14. Source-cache v1, manifest v5 and NFO v3 were retained.
 
 ## 1.4.20
 

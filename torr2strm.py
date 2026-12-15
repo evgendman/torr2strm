@@ -38,7 +38,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass, replace
 from typing import Any
 
-VERSION = "1.4.22"
+VERSION = "1.4.23"
 KODI_COMPONENT_MAX_BYTES = 255
 MANIFEST_VERSION = 5
 NFO_FORMAT_VERSION = 3
@@ -2002,6 +2002,21 @@ class Arr2TorrFileStatsReader:
                 + ", ".join(sorted(missing))
             )
 
+        # Only use pending_adds when hash itself is indexed. In the supported
+        # arr2torr schema it is the table's PRIMARY KEY, so this is a bounded
+        # point lookup rather than a scan of accumulated history.
+        pending_columns = self.connection.execute(
+            "PRAGMA table_info(pending_adds)"
+        ).fetchall()
+        pending_hash_column = next(
+            (row for row in pending_columns if str(row["name"]) == "hash"),
+            None,
+        )
+        self.pending_adds_hash_indexed = bool(
+            pending_hash_column is not None
+            and int(pending_hash_column["pk"] or 0) == 1
+        )
+
     def close(self) -> None:
         connection = getattr(self, "connection", None)
         if connection is not None:
@@ -2089,6 +2104,36 @@ class Arr2TorrFileStatsReader:
             seen_paths.add(normalized_path)
 
         return files, str(row["captured_at"] or "")
+
+    def lookup(
+        self, torrent_hash: str,
+    ) -> tuple[tuple[list[dict[str, Any]], str] | None, bool]:
+        """Read pending ownership and FileStats from one consistent DB snapshot.
+
+        Any row in pending_adds blocks TorrServer-side FileStats acquisition,
+        regardless of status (including failed). Query pending_adds first and
+        use its indexed hash key. If no pending row exists, read torrent_file_stats.
+        """
+        normalized_hash = canonical_hash(torrent_hash)
+        # Recover an interrupted/failed caller-side read-only statement before
+        # opening our bounded lookup snapshot on the private reader connection.
+        if self.connection.in_transaction:
+            self.connection.rollback()
+        self.connection.execute("BEGIN")
+        try:
+            pending = False
+            if self.pending_adds_hash_indexed:
+                pending = self.connection.execute(
+                    "SELECT 1 FROM pending_adds WHERE hash = ? LIMIT 1",
+                    (normalized_hash,),
+                ).fetchone() is not None
+
+            result = None if pending else self.get(normalized_hash)
+            self.connection.commit()
+            return result, pending
+        except Exception:
+            self.connection.rollback()
+            raise
 
     def get(self, torrent_hash: str) -> tuple[list[dict[str, Any]], str] | None:
         row = self.connection.execute(
@@ -3514,6 +3559,8 @@ class SyncCoordinator:
         self.arr2torr_db_path = Path(arr2torr_path).expanduser() if arr2torr_path else None
         self.arr2torr_reader: Arr2TorrFileStatsReader | None = None
         self.arr2torr_db_unavailable = False
+        self.arr2torr_pending_schema_warning_logged = False
+        self.arr2torr_pending_hashes: set[str] = set()
         self.arr2torr_file_stats: dict[str, list[dict[str, Any]]] = {}
         self.source_cache_records: dict[str, Any] = {}
         self.source_projection_signature: str | None = None
@@ -3573,22 +3620,33 @@ class SyncCoordinator:
             )
         return terminal
 
-    def _read_arr2torr_file_stats(self, torrent_hash: str) -> list[dict[str, Any]] | None:
-        """Return validated FileStats from arr2torr; database failures stay recoverable."""
+    def _read_arr2torr_file_stats(
+        self, torrent_hash: str,
+    ) -> tuple[list[dict[str, Any]] | None, bool]:
+        """Return validated FileStats or identify an arr2torr-owned pending hash."""
         if self.arr2torr_db_path is None or self.arr2torr_db_unavailable:
-            return None
+            return None, False
 
         try:
             if self.arr2torr_reader is None:
                 self.arr2torr_reader = Arr2TorrFileStatsReader(self.arr2torr_db_path)
-            result = self.arr2torr_reader.get(torrent_hash)
+            if (
+                not self.arr2torr_reader.pending_adds_hash_indexed
+                and not self.arr2torr_pending_schema_warning_logged
+            ):
+                self.arr2torr_pending_schema_warning_logged = True
+                LOG.warning(
+                    "ARR2TORR_PENDING_LOOKUP_UNAVAILABLE reason=pending_adds_hash_primary_key_missing "
+                    "fallback=torrserver",
+                )
+            result, pending = self.arr2torr_reader.lookup(torrent_hash)
         except Arr2TorrRecordError as exc:
             self.source_stats["arr2torr_db_invalid"] += 1
             LOG.warning(
                 "ARR2TORR_DB_RECORD_INVALID hash=%s error=%s fallback=torrserver",
                 torrent_hash, str(exc).replace("\n", " ")[:400],
             )
-            return None
+            return None, False
         except (OSError, sqlite3.Error, ValueError) as exc:
             self.source_stats["arr2torr_db_errors"] += 1
             self.arr2torr_db_unavailable = True
@@ -3599,11 +3657,15 @@ class SyncCoordinator:
                 "ARR2TORR_DB_UNAVAILABLE path=%s error=%s fallback=torrserver",
                 self.arr2torr_db_path, str(exc).replace("\n", " ")[:400],
             )
-            return None
+            return None, False
+
+        if pending:
+            self.source_stats["arr2torr_pending_skipped"] += 1
+            return None, True
 
         if result is None:
             self.source_stats["arr2torr_db_misses"] += 1
-            return None
+            return None, False
 
         files, captured_at = result
         self.source_stats["arr2torr_db_hits"] += 1
@@ -3612,7 +3674,7 @@ class SyncCoordinator:
             "ARR2TORR_DB_HIT hash=%s files=%d captured_at=%s",
             torrent_hash, len(files), captured_at or "unknown",
         )
-        return files
+        return files, False
 
     def _get_snapshot_list(
         self,
@@ -3626,7 +3688,9 @@ class SyncCoordinator:
             "source_cache_hits": 0, "source_cache_misses": 0,
             "arr2torr_db_hits": 0, "arr2torr_db_misses": 0,
             "arr2torr_db_invalid": 0, "arr2torr_db_errors": 0,
+            "arr2torr_pending_skipped": 0,
         }
+        self.arr2torr_pending_hashes = set()
         self.source_stats["action_list"] += 1
         raw_list = self.client.list_torrents()
         inventory: list[tuple[dict[str, Any], str]] = []
@@ -3649,6 +3713,7 @@ class SyncCoordinator:
         # missing from all configured sources consume an acquisition slot.
         missing_inventory: list[tuple[dict[str, Any], str]] = []
         terminal_hashes: set[str] = set()
+        arr2torr_pending_hashes: set[str] = set()
         for item, h in inventory:
             available = False
             embedded = extract_list_embedded_torrent(item)
@@ -3668,8 +3733,10 @@ class SyncCoordinator:
             # The shared arr2torr database is consulted only after both current
             # action=list data and the local source cache have missed.
             if not available:
-                shared_files = self._read_arr2torr_file_stats(h)
-                if shared_files is not None:
+                shared_files, arr2torr_pending = self._read_arr2torr_file_stats(h)
+                if arr2torr_pending:
+                    arr2torr_pending_hashes.add(h)
+                elif shared_files is not None:
                     shared_item = dict(item)
                     shared_item["FileStats"] = shared_files
                     available = _has_usable_file_stats(shared_item, h)
@@ -3683,11 +3750,28 @@ class SyncCoordinator:
                     )
                 continue
 
+            if h in arr2torr_pending_hashes:
+                # arr2torr owns this hash, including rows in terminal failed state.
+                # Its retry lifecycle supersedes any older torr2strm acquisition
+                # failure marker. If arr2torr later relinquishes the hash without
+                # FileStats, the normal fallback must be eligible again.
+                previous_failure = self.filestats_verification.pop(h, None)
+                if previous_failure is not None:
+                    LOG.info(
+                        "ARR2TORR_PENDING_CLEARS_LOCAL_RETRY hash=%s previous_status=%s "
+                        "previous_attempts=%s",
+                        h, previous_failure.get("status", "unknown"),
+                        previous_failure.get("attempt_count", 0),
+                    )
+                continue
+
             state = self.filestats_verification.get(h, {})
             if state.get("status") == "failed":
                 terminal_hashes.add(h)
             else:
                 missing_inventory.append((item, h))
+
+        self.arr2torr_pending_hashes = arr2torr_pending_hashes
 
         # Keep TorrServer action=list order. Successful acquisition stores FileStats
         # in the local cache, so the torrent naturally leaves this queue next run.
@@ -3702,7 +3786,9 @@ class SyncCoordinator:
         selected_missing_hashes = {h for _, h in selected_missing}
         skipped_missing_hashes = {h for _, h in ordered_missing if h not in selected_missing_hashes}
 
-        deferred_hashes: set[str] = set(skipped_missing_hashes) | terminal_hashes
+        deferred_hashes: set[str] = (
+            set(skipped_missing_hashes) | terminal_hashes | arr2torr_pending_hashes
+        )
         self.source_stats.update({
             "missing_filestats": len(ordered_missing) + len(terminal_hashes),
             "selected_filestats": len(selected_missing),
@@ -3710,10 +3796,18 @@ class SyncCoordinator:
             "terminal_filestats": len(terminal_hashes),
         })
         LOG.info(
-            "FILESTATS_BATCH inventory=%d missing=%d selected=%d deferred_by_cap=%d terminal=%d limit=%d order=action_list",
+            "FILESTATS_BATCH inventory=%d missing=%d selected=%d deferred_by_cap=%d "
+            "terminal=%d arr2torr_pending=%d limit=%d order=action_list",
             len(inventory), len(ordered_missing) + len(terminal_hashes), len(selected_missing),
-            len(skipped_missing_hashes), len(terminal_hashes), max_missing,
+            len(skipped_missing_hashes), len(terminal_hashes), len(arr2torr_pending_hashes),
+            max_missing,
         )
+        if arr2torr_pending_hashes:
+            LOG.info(
+                "ARR2TORR_PENDING_SKIP count=%d lookup=primary_key_hash status_filter=none "
+                "torrserver_get_playlist_poll=skipped preserve_existing_output=true",
+                len(arr2torr_pending_hashes),
+            )
 
         snapshots: list[TorrentSnapshot] = []
 
@@ -3747,7 +3841,11 @@ class SyncCoordinator:
             return True
 
         for item, h in inventory:
-            if h in terminal_hashes or h in skipped_missing_hashes:
+            if (
+                h in terminal_hashes
+                or h in skipped_missing_hashes
+                or h in arr2torr_pending_hashes
+            ):
                 continue
             stage = "list_embedded_metadata"
             verification_attempt_started = False
@@ -3947,8 +4045,12 @@ class SyncCoordinator:
         self.quality_terminal_skips_invalid_hashes.intersection_update(self.source_inventory_hashes)
         return snapshots, deferred_hashes
 
-    def _projection_signature(self, snapshots: dict[str, TorrentSnapshot]) -> str:
-        """Fingerprint all inputs that can affect either generated output tree."""
+    def _projection_signature(
+        self,
+        snapshots: dict[str, TorrentSnapshot],
+        arr2torr_pending_hashes: set[str] | None = None,
+    ) -> str:
+        """Fingerprint snapshots plus the set of arr2torr-owned deferred hashes."""
         output_config = {
             output.spec.name: {
                 "root": str(output.root),
@@ -3996,6 +4098,7 @@ class SyncCoordinator:
                     separators=(",", ":"),
                 )
             ),
+            "arr2torr_pending_hashes": sorted(arr2torr_pending_hashes or set()),
             "outputs": output_config,
             "inventory": inventory,
         }
@@ -4528,8 +4631,14 @@ class SyncCoordinator:
         }
         raw_snapshots, deferred_hashes = self._get_snapshot_list(previous_categories)
         snapshot_map: dict[str, TorrentSnapshot] = {s.hash: s for s in raw_snapshots}
-        if not deferred_hashes and len(snapshot_map) == len(self.source_inventory_hashes):
-            current_signature = self._projection_signature(snapshot_map)
+        other_deferred_hashes = deferred_hashes - self.arr2torr_pending_hashes
+        inventory_is_covered = (
+            set(snapshot_map) | self.arr2torr_pending_hashes
+        ) == self.source_inventory_hashes
+        if not other_deferred_hashes and inventory_is_covered:
+            current_signature = self._projection_signature(
+                snapshot_map, self.arr2torr_pending_hashes,
+            )
             expected_hashes = self._expected_output_hashes(snapshot_map, self.cfg["sync"]["video_extensions"])
             terminal_policy = quality_terminal_policy_fingerprint(self.cfg["sync"]["video_extensions"])
             terminal_state_intact = not self.quality_terminal_skips_invalid_state
@@ -4547,10 +4656,19 @@ class SyncCoordinator:
                         break
                     matching_terminal_hashes.add(h)
 
-            projections_intact = all(
-                self._output_manifest_intact(output, old_by_output[output.spec.name], expected_hashes)
-                for output in self.outputs
-            )
+            projections_intact = True
+            for output in self.outputs:
+                manifest_records = old_by_output[output.spec.name].get("torrents", {})
+                if not isinstance(manifest_records, dict):
+                    projections_intact = False
+                    break
+                retained_pending = self.arr2torr_pending_hashes & set(manifest_records)
+                expected_for_output = expected_hashes | retained_pending
+                if not self._output_manifest_intact(
+                    output, old_by_output[output.spec.name], expected_for_output,
+                ):
+                    projections_intact = False
+                    break
             if (
                 self.source_projection_signature == current_signature
                 and projections_intact
@@ -4559,20 +4677,22 @@ class SyncCoordinator:
                 unchanged = sum(len(old_by_output[output.spec.name].get("torrents", {})) for output in self.outputs)
                 LOG.info(
                     "FAST_PATH inventory=%d outputs=%s reason=signature_match_and_managed_files_intact",
-                    len(snapshot_map), enabled_names,
+                    len(snapshot_map) + len(self.arr2torr_pending_hashes), enabled_names,
                 )
                 if not self.dry_run:
                     self._persist_source_cache(current_signature)
                 elapsed = time.monotonic() - started
                 LOG.info(
-                    "DONE torrents=%d quality_ready=%d quality_terminal_skipped=%d quality_unresolved=0 created=0 updated=0 unchanged=%d failed=0 nfo_reused=0 outputs=%s source_requests=list:%d,get:%d,playlist:%d,polls:%d cache_hits=%d cache_misses=%d list_embedded=%d list_file_stats=%d arr2torr_db_hits=%d arr2torr_db_misses=%d arr2torr_db_invalid=%d arr2torr_db_errors=%d integrity_content_checks=%d integrity_fingerprint_hits=%d integrity_fingerprint_fallbacks=%d integrity_fingerprint_unsupported=%d fast_path=true elapsed=%.2fs",
-                    len(snapshot_map), len(expected_hashes), len(matching_terminal_hashes), unchanged, enabled_names,
+                    "DONE torrents=%d quality_ready=%d quality_terminal_skipped=%d quality_unresolved=0 created=0 updated=0 unchanged=%d failed=0 nfo_reused=0 outputs=%s source_requests=list:%d,get:%d,playlist:%d,polls:%d cache_hits=%d cache_misses=%d list_embedded=%d list_file_stats=%d arr2torr_db_hits=%d arr2torr_db_misses=%d arr2torr_db_invalid=%d arr2torr_db_errors=%d arr2torr_pending_skipped=%d integrity_content_checks=%d integrity_fingerprint_hits=%d integrity_fingerprint_fallbacks=%d integrity_fingerprint_unsupported=%d fast_path=true elapsed=%.2fs",
+                    len(snapshot_map) + len(self.arr2torr_pending_hashes),
+                    len(expected_hashes), len(matching_terminal_hashes), unchanged, enabled_names,
                     self.source_stats.get("action_list", 0), self.source_stats.get("action_get", 0),
                     self.source_stats.get("playlist_loads", 0), self.source_stats.get("metadata_poll_gets", 0),
                     self.source_stats.get("source_cache_hits", 0), self.source_stats.get("source_cache_misses", 0),
                     self.source_stats.get("list_embedded", 0), self.source_stats.get("list_file_stats", 0),
                     self.source_stats.get("arr2torr_db_hits", 0), self.source_stats.get("arr2torr_db_misses", 0),
                     self.source_stats.get("arr2torr_db_invalid", 0), self.source_stats.get("arr2torr_db_errors", 0),
+                    self.source_stats.get("arr2torr_pending_skipped", 0),
                     self.integrity_stats.get("content_checks", 0),
                     self.integrity_stats.get("fingerprint_hits", 0),
                     self.integrity_stats.get("fingerprint_fallbacks", 0),
@@ -4658,7 +4778,11 @@ class SyncCoordinator:
 
         removed_hashes: set[str] = set()
         output_failures = 0
-        totals = {"created": 0, "updated": 0, "unchanged": 0, "failed": unresolved + len(deferred_hashes)}
+        unresolved_source_count = len(deferred_hashes - self.arr2torr_pending_hashes)
+        totals = {
+            "created": 0, "updated": 0, "unchanged": 0,
+            "failed": unresolved + unresolved_source_count,
+        }
         # Jellyfin is authoritative for reverse deletion and is intentionally processed first.
         ordered_outputs = sorted(self.outputs, key=lambda o: 0 if o.spec.name == "jellyfin" else 1)
         for output in ordered_outputs:
@@ -4703,12 +4827,16 @@ class SyncCoordinator:
             # was not confirmed by every enabled output manifest.
             projection_signature = None
             if (
-                not deferred_hashes
+                not (deferred_hashes - self.arr2torr_pending_hashes)
+                and (set(snapshot_map) | self.arr2torr_pending_hashes)
+                    == self.source_inventory_hashes
                 and not quality_deferred_hashes
                 and output_failures == 0
                 and not terminal_cleanup_failed
             ):
-                projection_signature = self._projection_signature(snapshot_map)
+                projection_signature = self._projection_signature(
+                    snapshot_map, self.arr2torr_pending_hashes,
+                )
                 self._capture_managed_output_fingerprints()
             cache_saved = self._persist_source_cache(projection_signature)
             if cache_saved:
@@ -4726,9 +4854,10 @@ class SyncCoordinator:
 
         elapsed = time.monotonic() - started
         LOG.info(
-            "DONE torrents=%d quality_ready=%d quality_terminal_skipped=%d quality_unresolved=%d created=%d updated=%d unchanged=%d failed=%d nfo_reused=%d outputs=%s source_requests=list:%d,get:%d,playlist:%d,polls:%d cache_hits=%d cache_misses=%d list_embedded=%d list_file_stats=%d arr2torr_db_hits=%d arr2torr_db_misses=%d arr2torr_db_invalid=%d arr2torr_db_errors=%d integrity_content_checks=%d integrity_fingerprint_hits=%d integrity_fingerprint_fallbacks=%d integrity_fingerprint_unsupported=%d fast_path=false elapsed=%.2fs",
+            "DONE torrents=%d quality_ready=%d quality_terminal_skipped=%d quality_unresolved=%d created=%d updated=%d unchanged=%d failed=%d nfo_reused=%d outputs=%s source_requests=list:%d,get:%d,playlist:%d,polls:%d cache_hits=%d cache_misses=%d list_embedded=%d list_file_stats=%d arr2torr_db_hits=%d arr2torr_db_misses=%d arr2torr_db_invalid=%d arr2torr_db_errors=%d arr2torr_pending_skipped=%d integrity_content_checks=%d integrity_fingerprint_hits=%d integrity_fingerprint_fallbacks=%d integrity_fingerprint_unsupported=%d fast_path=false elapsed=%.2fs",
             len(snapshot_map) + len(deferred_hashes), len(quality_ready), quality_terminal_skipped,
-            unresolved + len(deferred_hashes), totals["created"], totals["updated"], totals["unchanged"], totals["failed"],
+            unresolved + unresolved_source_count,
+            totals["created"], totals["updated"], totals["unchanged"], totals["failed"],
             resolver.stats["nfo_reused"], enabled_names,
             self.source_stats.get("action_list", 0), self.source_stats.get("action_get", 0),
             self.source_stats.get("playlist_loads", 0), self.source_stats.get("metadata_poll_gets", 0),
@@ -4736,6 +4865,7 @@ class SyncCoordinator:
             self.source_stats.get("list_embedded", 0), self.source_stats.get("list_file_stats", 0),
             self.source_stats.get("arr2torr_db_hits", 0), self.source_stats.get("arr2torr_db_misses", 0),
             self.source_stats.get("arr2torr_db_invalid", 0), self.source_stats.get("arr2torr_db_errors", 0),
+            self.source_stats.get("arr2torr_pending_skipped", 0),
             self.integrity_stats.get("content_checks", 0),
             self.integrity_stats.get("fingerprint_hits", 0),
             self.integrity_stats.get("fingerprint_fallbacks", 0),

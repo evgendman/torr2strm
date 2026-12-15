@@ -1,19 +1,29 @@
 # Current state
 
-## Unreleased candidate — v1.4.22
+## Unreleased candidate — v1.4.23
 
-- Branch: feature/phase25-26-v1.4.22, based on current main commit 70d251f87cf3c430047fc94645db838e3bb42a07.
-- Combines Phase 25 and Phase 26 into one candidate release. Phase 25's originally planned standalone v1.4.21 delivery is superseded by this combined v1.4.22 candidate.
-- Phase 25 persists exact-infohash no-video terminal skips in optional source-cache v1 state. Complete validated FileStats, normalized extension policy and classifier revision are required. Output cleanup is verified before persistence; failed cleanup does not establish a reusable projection signature.
-- Phase 26 persists optional stat fingerprints in the same source cache for managed STRM and per-item NFO files. It reuses them only when output root, filesystem type, relative path, role, expected digest and all stat fields (device, inode, mode, size, mtime_ns, ctime_ns) match. Shared series-level tvshow.nfo remains fully read and checked. Unsupported filesystems and every mismatch use the original content-read path.
-- Serialized versions remain source-cache v1, manifest v5 and NFO v3.
-- Local validation on MINI-Ubuntu: Python 3.14.4 compilation passed; all 105 regression tests passed.
-- GitHub PR #28 is open and mergeable; CI #317 passed on 2026-12-14 using Python 3.13. Live acceptance on the reference production inventory is pending. Candidate not merged, published, tagged, installed or deployed.
-- Production remains on stable v1.4.20; the installed source, production config, timer, manifests, output trees, TorrServer inventory and arr2torr database were not modified.
+- Branch: feature/phase27-arr2torr-pending-v1.4.23, based on stable main/tag fd2bb939b76ca36f963dc86809ade573d5527367 (v1.4.22).
+- Implements Phase 27: use arr2torr's indexed pending_adds.hash as the processing-ownership gate when current list/local FileStats sources miss. Any row status, including failed, defers torr2strm's own TorrServer detail activation.
+- The pending lookup and torrent_file_stats lookup share one read-only SQLite read transaction. No status filtering, full-table scan, arr2torr schema migration, write or new state file is introduced.
+- Pending hashes preserve existing output-manifest records, do not consume local FileStats attempts, and do not generate permanent torr2strm terminal markers. They are represented in the projection signature so a stable pending-only inventory can re-enter FAST_PATH.
+- A successful arr2torr transition atomically writes FileStats and removes the pending row; the next torr2strm run consumes the shared record. Hashes without pending rows keep the existing TorrServer fallback.
+- Local validation on MINI-Ubuntu, Python 3.14.4: compilation passed and all 112 tests passed. GitHub PR CI, stable publication and production deployment are pending.
+- Production remains on v1.4.22 until this candidate passes publication, archive verification and controlled rollout.
 
 ## Current stable release and production acceptance
 
-Current stable version: **v1.4.20**, published on 2026-12-14 through the documented GitHub Actions workflow.
+Current stable version: v1.4.22, published on 2026-12-14 through the documented GitHub Actions workflow.
+
+- Branch PR: https://github.com/evgendman/torr2strm/pull/28.
+- Merge/tag commit: fd2bb939b76ca36f963dc86809ade573d5527367.
+- Official release: https://github.com/evgendman/torr2strm/releases/tag/v1.4.22; archive and SHA256SUMS are attached.
+- Combines Phase 25's persistent exact-infohash no-video terminal decisions and Phase 26's managed-output stat fingerprints.
+- Source-cache v1, manifest v5 and NFO v3 remain unchanged.
+- Reference MINI-Ubuntu is running v1.4.22 at /opt/torr2strm/torr2strm.py; its five-minute timer is enabled and active.
+
+## Previous stable release — v1.4.20 (historical acceptance)
+
+v1.4.20 was published on 2026-12-14 through the documented GitHub Actions workflow and is superseded by v1.4.22.
 
 - Branch: `feature/arr2torr-filestats-sqlite-v1.4.20`, based on main commit `bb9a94c`.
 - Merged PR: https://github.com/evgendman/torr2strm/pull/27.
@@ -27,7 +37,7 @@ Current stable version: **v1.4.20**, published on 2026-12-14 through the documen
 - Next unchanged-inventory run (15:17 +05): `FAST_PATH=true`, elapsed 19.53s, `get=0,playlist=0,polls=0`, 4458 cache hits, zero cache misses, and zero arr2torr DB hits/misses/invalid/errors.
 - The timer remained enabled/active. Existing output trees, manifests, FileStats source cache and TorrServer inventory were preserved; no clean rebuild or schema migration was performed.
 
-## Stable publication — v1.4.20
+## Historical stable publication — v1.4.20
 
 - GitHub Release: https://github.com/evgendman/torr2strm/releases/tag/v1.4.20
 - Tag: `v1.4.20`
@@ -53,7 +63,7 @@ The release removes the persistent FileStats cursor, selects missing-FileStats e
 
 ## Reference deployment — MINI-Ubuntu
 
-v1.4.20 is currently installed at /opt/torr2strm/torr2strm.py. The production config retains max_torrents_missing_filestats_per_run = 75 and adds the optional read-only arr2torr database path. Notifications remain enabled with the existing warnings/critical tags.
+v1.4.22 is currently installed at /opt/torr2strm/torr2strm.py. The production config retains max_torrents_missing_filestats_per_run = 75 and adds the optional read-only arr2torr database path. Notifications remain enabled with the existing warnings/critical tags.
 
 Systemd timer: enabled and active.
 Systemd service: oneshot; inactive/dead after successful runs.
@@ -87,7 +97,7 @@ The timer interval was confirmed to re-arm after each oneshot run. The two obser
 
 ## Preserved state and compatibility
 
-- No clean rebuild, output-root deletion, manifest migration or NFO schema migration is required for v1.4.20.
+- No clean rebuild, output-root deletion, manifest migration or NFO schema migration was required for v1.4.20 or v1.4.22.
 - Both output roots and manifests remain in place. The normal runs created new STRM/NFO files and updated the manifests.
 - The source cache remains v1. The obsolete v1.4.18 filestats_cursor field remains removed; cached FileStats, per-hash acquisition verification data and the new read-only arr2torr integration are retained.
 - Manifest v5 and NFO v3 are independent from the software version and were not incremented.
