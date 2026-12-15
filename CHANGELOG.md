@@ -279,3 +279,4 @@
 - Removed the old release-title quality fallback permanently; quality remains ffprobe-only.
 - Per-torrent ffprobe failures remain recoverable and do not make the service exit non-zero.
 - Manifest format bumped to v4; old v3 state is intentionally rejected. Start with clean output roots when upgrading from v1.2.x.
+
