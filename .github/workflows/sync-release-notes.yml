@@ -1,0 +1,81 @@
+name: Sync published release notes
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - CHANGELOG.md
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync-release-notes:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Prepare release notes
+        id: notes
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(tr -d '[:space:]' < VERSION)"
+          tag="v$version"
+          notes_file="$RUNNER_TEMP/release-notes.md"
+
+          python - "$version" "$notes_file" <<'PY'
+          from pathlib import Path
+          import re
+          import sys
+
+          version, output = sys.argv[1:]
+          lines = Path("CHANGELOG.md").read_text(encoding="utf-8").splitlines()
+          heading = re.compile(rf"^##\\s+v?{re.escape(version)}\\s*$")
+          start = next((i for i, line in enumerate(lines) if heading.fullmatch(line)), None)
+          if start is None:
+              raise SystemExit(f"CHANGELOG.md has no exact section for {version}")
+          end = next(
+              (i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")),
+              len(lines),
+          )
+          notes = "\\n".join(lines[start + 1:end]).strip()
+          if not notes:
+              raise SystemExit(f"CHANGELOG.md section for {version} is empty")
+          Path(output).write_text(notes + "\\n", encoding="utf-8")
+          PY
+
+          test -s "$notes_file"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "notes_file=$notes_file" >> "$GITHUB_OUTPUT"
+
+      - name: Update published stable release description
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.notes.outputs.tag }}
+          NOTES_FILE: ${{ steps.notes.outputs.notes_file }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if ! release_json="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" 2>/dev/null)"; then
+            echo "Release $RELEASE_TAG is not published yet; the normal release workflow will publish its notes."
+            exit 0
+          fi
+
+          if ! jq -e '.draft == false and .prerelease == false' <<<"$release_json" >/dev/null; then
+            echo "Release $RELEASE_TAG is not a published stable release; refusing to edit it." >&2
+            exit 1
+          fi
+
+          tag_commit="$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq '.sha')"
+          test -n "$tag_commit"
+
+          gh release edit "$RELEASE_TAG" \\
+            --repo "$GITHUB_REPOSITORY" \\
+            --title "torr2strm $RELEASE_TAG" \\
+            --notes-file "$NOTES_FILE"
+
+          echo "Updated description for $RELEASE_TAG; tag commit $tag_commit and release assets were not changed."
