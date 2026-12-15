@@ -14,12 +14,12 @@ Requirements: Python 3.11 or newer, systemd, and a reachable TorrServer HTTP API
 
 Use an official tag and its two release assets. The release page is the source of truth for the current stable version: [GitHub Releases](https://github.com/evgendman/torr2strm/releases).
 
-The following example uses v1.4.19; change `VERSION` only to another published stable version.
+The following example uses v1.4.22; change `VERSION` only to another published stable version.
 
 ```bash
 set -euo pipefail
 
-VERSION=1.4.19
+VERSION=1.4.22
 WORKDIR="$HOME/torr2strm-release-v$VERSION"
 RELEASE_URL="https://github.com/evgendman/torr2strm/releases/download/v$VERSION"
 
@@ -97,6 +97,6 @@ Enabling the timer can trigger a catch-up run when its monotonic schedule is alr
 
 ## Upgrade and rollback safety
 
-For an in-place upgrade, preserve the production TOML file, TorrServer inventory, both configured output roots and both manifests. Manifest schema v5, NFO format v3 and source-cache v1 are compatible with v1.4.19; no clean rebuild or cache reset is required.
+For an in-place upgrade, preserve the production TOML file, TorrServer inventory, both configured output roots and both manifests. Manifest schema v5, NFO format v3 and source-cache v1 are compatible with v1.4.22; no clean rebuild or cache reset is required.
 
 To roll back, stop the timer, wait for the oneshot service to finish, restore the backed-up executable, configuration and unit files, run `sudo systemctl daemon-reload`, and restore the timer state recorded before installation. Start the timer only if it was active before the upgrade and the rollback has been reviewed. Do not delete or replace generated output roots, manifests, TorrServer data or source-cache contents as part of a code rollback.

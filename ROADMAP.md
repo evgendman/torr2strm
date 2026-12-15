@@ -897,9 +897,9 @@ This follow-up is intentionally **non-blocking for v1.4.15**: the released v1.4.
 - All existing and new tests pass. Manifest v5, NFO v3 and source-cache v1 remain unchanged.
 
 
-## Phase 25 — Persist terminal skips for torrents without playable video (implemented in v1.4.22 candidate)
+## Phase 25 — Persist terminal skips for torrents without playable video (implemented in stable v1.4.22)
 
-**Status: implementation and local regression coverage complete in the combined v1.4.22 candidate on feature/phase25-26-v1.4.22; not yet published or installed. The original standalone v1.4.21 target is superseded by the combined v1.4.22 delivery. Local compilation and all 105 tests pass; GitHub PR #28 CI passed on 2026-12-14 using Python 3.13; production acceptance is pending.** This phase removes repeated file-type classification and repeated error reporting for torrents whose complete, validated FileStats inventory contains no file matching the configured `[sync].video_extensions`. This is a deterministic property of the torrent's metainfo, not a transient media-probing failure. The terminal result is scoped to the exact infohash and the current video-classification policy.
+**Status: implemented and published in stable v1.4.22, installed on reference MINI-Ubuntu on 2026-12-14.** The original standalone v1.4.21 target was superseded by the combined v1.4.22 delivery. Local compilation and all 105 tests passed; GitHub PR #28 CI passed on 2026-12-14 using Python 3.13. The live v1.4.22 rollout includes Phase 25. This phase removes repeated file-type classification and repeated error reporting for torrents whose complete, validated FileStats inventory contains no file matching the configured `[sync].video_extensions`. This is a deterministic property of the torrent's metainfo, not a transient media-probing failure. The terminal result is scoped to the exact infohash and the current video-classification policy.
 
 ### Problem and current behavior
 
@@ -963,9 +963,9 @@ This follow-up is intentionally **non-blocking for v1.4.15**: the released v1.4.
 
 **Candidate implementation note:** the projection signature includes a deterministic digest of the terminal-skip map, so removing or corrupting an individual terminal record forces reconciliation. The marker and fingerprint state are optional top-level fields in the existing source_cache.json v1 JSON and are saved through its existing atomic-write path. The current manifest v5 and NFO format v3 are unchanged. A marker is committed only after post-reconciliation checks prove that the infohash is absent from each enabled manifest and that every former managed file is absent unless it remains legitimately referenced by another live Kodi record.
 
-## Phase 26 — Reduce repeated FAST_PATH managed-output integrity reads (implemented in v1.4.22 candidate)
+## Phase 26 — Reduce repeated FAST_PATH managed-output integrity reads (implemented in stable v1.4.22)
 
-**Status: implementation and local regression coverage complete in the combined v1.4.22 candidate on feature/phase25-26-v1.4.22; not yet published or installed. Local compilation and all 105 tests pass; GitHub PR #28 CI passed on 2026-12-14 using Python 3.13; reference-host performance/correctness acceptance is pending.** This phase aims to reduce repeated filesystem content reads during the `FAST_PATH` integrity gate without weakening the guarantees that protect Jellyfin and Kodi managed output. The integrity gate remains mandatory; the optimization is to avoid reopening and rereading file contents when a previously verified file can be shown to be unchanged using a reliable filesystem fingerprint.
+**Status: implemented and published in stable v1.4.22, installed on reference MINI-Ubuntu on 2026-12-14.** Local compilation and all 105 tests passed; GitHub PR #28 CI passed on 2026-12-14 using Python 3.13. The deployed FAST_PATH uses stat fingerprints for managed STRM and per-item NFO checks; the live unchanged-inventory run returned to approximately 20 seconds after initial full verification. This phase aims to reduce repeated filesystem content reads during the `FAST_PATH` integrity gate without weakening the guarantees that protect Jellyfin and Kodi managed output. The integrity gate remains mandatory; the optimization is to avoid reopening and rereading file contents when a previously verified file can be shown to be unchanged using a reliable filesystem fingerprint.
 
 ### Problem and measured baseline
 
@@ -1021,3 +1021,63 @@ This follow-up is intentionally **non-blocking for v1.4.15**: the released v1.4.
 - Do not alter TorrServer inventory/FileStats acquisition, arr2torr integration, media classification, output layout, NFO format or reverse-deletion behavior.
 
 **Candidate implementation note:** fingerprints are seeded only from files whose expected content was already read and confirmed unchanged by the output runner or by the full FAST_PATH verifier; newly created or replaced files receive a full content check before later stat-only reuse. Only per-file STRM and per-item NFO records use stat fingerprints. Shared series-level tvshow.nfo references deliberately retain their existing content-read validation; MediaInfoResolver NFO parsing is unchanged. The source-cache v1 state stores the filesystem type as well as root identity so a mount/filesystem change invalidates prior evidence.
+
+## Phase 27 — Defer hashes owned by arr2torr pending_adds (v1.4.23)
+
+**Status: implementation and local regression coverage complete on feature/phase27-arr2torr-pending-v1.4.23; 112 tests and Python 3.14.4 compilation pass on reference MINI-Ubuntu. GitHub PR CI, stable publication and production deployment are pending.** This phase removes duplicate TorrServer metadata activation while arr2torr is already responsible for obtaining and validating a torrent's FileStats. It changes torr2strm only; arr2torr's code, database schema, timers, quotas and retry policy remain unchanged.
+
+### Problem and ownership contract
+
+- arr2torr creates a row in pending_adds before submitting action=add. That row remains while the hash is being verified, enters retry-wait between attempts, and remains in failed after terminal failure until explicitly requeued or reactivated by a new Grab.
+- torr2strm previously consulted only torrent_file_stats. A miss did not distinguish an arr2torr-owned hash from a manual/unknown torrent, so it could start its own action=get, playlist metadata activation and poll loop while arr2torr was already querying the same hash. This duplicates load on TorrServer and caused per-hash FileStats retry/deferred warnings during the arr2torr verification window.
+- A successful arr2torr confirmation writes torrent_file_stats and deletes the corresponding pending_adds row in one SQLite transaction. That atomic transition is the ownership handoff: before it, arr2torr owns the hash; after it, torr2strm can consume the validated shared FileStats row.
+- A row with status failed is still present and must continue to be treated as arr2torr-owned. It must not be interpreted by torr2strm as permanently unusable, and torr2strm must not create a separate no-retry terminal marker for it. Rechecking/requeueing such a hash remains arr2torr's responsibility.
+
+### Agreed behavior
+
+1. **Keep the existing source priority.** Use valid FileStats in current TorrServer action=list data first, then the local torr2strm source cache. Only if both miss, query arr2torr's shared DB. This avoids SQLite work for torrents that already have a complete usable inventory and avoids TorrServer detail work for local/shared cache hits.
+2. **Use an indexed point lookup, not a table scan.** Query SELECT 1 FROM pending_adds WHERE hash = ? LIMIT 1; the supported arr2torr schema defines hash as its primary key. Do not read all pending hashes into memory and do not enumerate old failed records. Do not add a status filter: any row, including pending, retry_wait, verification_retry_wait or failed, is sufficient to defer TorrServer-side FileStats acquisition.
+3. **Observe one consistent SQLite state.** Perform the pending lookup and, when there is no pending row, the torrent_file_stats row lookup within one read transaction. This preserves the atomic arr2torr transition: a reader sees either the pending row or the committed FileStats row, not an intermediate state. Retain URI mode=ro, PRAGMA query_only=ON, bounded SQLite waits, and the existing schema/checksum/FileStats validation.
+4. **Defer an arr2torr-owned hash for the current run.** Do not call TorrServer action=get, playlist, action=drop, metadata activation or polling for a hash identified in pending_adds. Do not add it to torr2strm's own FileStats retry-attempt map and do not count it as a torr2strm FileStats failure. Clear any older torr2strm-local FileStats terminal marker for that hash so a later disappearance from pending_adds re-enables normal fallback. Emit a distinct arr2torr_pending_skipped diagnostic and a bounded summary event. Do not log full row content or unrelated arr2torr metadata.
+5. **Status does not change ownership.** A failed row is deferred exactly like an active/retry-wait row. Re-enabling it via arr2torr --retry-failed or a newer Grab does not require torr2strm cache invalidation; the row remains present. Once arr2torr succeeds and removes the row while committing FileStats, the next run consumes torrent_file_stats, warms its own source cache, and continues normal synchronization.
+6. **Preserve existing outputs.** Add arr2torr-pending hashes to the run's retained/deferred set so both output runners retain any previous manifest record and managed files. A pending hash is still present in the authoritative TorrServer inventory; it must never be treated as missing or trigger reverse deletion, stale-path cleanup, terminal no-video classification, or a terminal quality_unresolved decision merely because FileStats are not yet available.
+7. **Keep pending state ephemeral.** Do not create a second DB, extra state file, source-cache pending marker, terminal marker, expiry timer or per-hash retry state in torr2strm. The state is read from arr2torr on each run. After an ownership change, the next run naturally observes it.
+8. **Keep FAST_PATH available.** Include the sorted current pending-hash set in the projection signature. When the complete TorrServer inventory is covered by ordinary snapshots plus arr2torr-pending hashes (and there are no other deferred or failed items), allow projection/integrity validation to continue. For each enabled output, include only pending hashes already present in that output's old manifest in the expected manifest membership set; keep verifying those managed records and their files with the existing integrity/fingerprint rules. Persist the signature with the pending-hash set only after the normal output/manifest checks succeed. A stable pending-only inventory must be eligible for FAST_PATH on the next run, rather than forcing full reconciliation every five minutes.
+9. **Preserve fallback for manual additions.** If the hash is absent from pending_adds, keep the existing TorrServer acquisition and three-attempt verification behavior. If arr2torr DB is missing/unavailable, pending table/schema is unavailable, or the hash is not indexed as required, retain the established fail-open TorrServer fallback and emit a diagnostic; do not scan the table to compensate. Continue to treat invalid/missing torrent_file_stats rows as ordinary cache misses when there is no pending row.
+10. **Do not mutate arr2torr.** The new reader is strictly read-only. No schema migration, write, delete, checkpoint, lock administration, table cleanup, timer or arr2torr service change is allowed.
+11. **Keep serialized contracts unchanged.** Source-cache remains v1, manifest remains v5, NFO format remains v3. Do not write pending hashes or ownership state to source_cache.json; only the existing projection signature changes because it includes current external ownership state.
+
+### Implementation tasks
+
+- [x] Extend the existing read-only arr2torr reader to recognize a primary-key pending_adds.hash and issue a single-hash lookup.
+- [x] Read pending ownership and validated torrent_file_stats from the same SQLite read transaction.
+- [x] Check pending ownership after current action=list and local source-cache FileStats miss; pending state takes precedence over querying torrent_file_stats.
+- [x] Defer hashes in all pending states, including failed, without TorrServer detail/playlist/poll requests or torr2strm verification-attempt consumption; clear any older local failure marker.
+- [x] Preserve pending hashes in each output manifest and include them in the projection signature/FAST_PATH membership checks.
+- [x] Add separate arr2torr_pending_skipped summary accounting; exclude pending-only deferrals from quality_unresolved/failed.
+- [x] Preserve the existing fallback for absent hashes and an unavailable/incompatible pending lookup; never enumerate the entire pending table.
+- [x] Add regressions for all four pending statuses, atomic transition to shared FileStats, read-only access, no TorrServer detail work, preserved manifests, pending-only FAST_PATH and no-pending fallback.
+- [ ] Review merged PR CI and release workflow; publish stable v1.4.23 using the normal RELEASE_VERSION trigger.
+- [ ] Install the official archive on reference MINI-Ubuntu with code/config/unit backups, preserving production config, manifests, output trees, TorrServer inventory, arr2torr database and source cache.
+- [ ] Run the controlled dry-run and production sync; confirm pending skips, zero detail requests for those hashes, correct FileStats pickup after arr2torr confirmation, preserved existing outputs and stable timer operation.
+
+### Regression requirements and acceptance
+
+- A hash present in pending_adds with status pending, retry_wait, verification_retry_wait or failed is skipped by torr2strm when its current list/local FileStats are unavailable.
+- For a pending hash, action=get, playlist, metadata activation and polling are all zero; its own verification attempt count is not created or incremented.
+- The lookup is a primary-key point query by hash. No whole-table read, sorting or loading of all pending rows occurs.
+- A read-only connection cannot modify either pending_adds or torrent_file_stats; a malformed/unavailable optional integration falls back according to the existing safe behavior.
+- When arr2torr atomically writes validated FileStats and deletes the pending row, the next run reads that FileStats row without TorrServer detail activation and warms the local source cache.
+- A still-listed pending hash retains prior output manifest records/files and is never reverse-deleted or cleaned up as a disappeared source torrent.
+- A stable inventory whose only deferred members are pending hashes can enter FAST_PATH after the pending set is represented in the saved projection signature and all retained output records pass existing integrity checks.
+- If a pending hash disappears from the table without a FileStats row, the next run resumes the existing TorrServer fallback, including for previously failed hashes.
+- Manual TorrServer additions absent from pending_adds retain current FileStats acquisition behavior.
+- The arr2torr database bytes/schema, arr2torr code/config/timers, source-cache v1 serialized fields, manifest v5 and NFO v3 remain unchanged.
+
+### Non-goals
+
+- Do not change arr2torr retry counts, backoff, slot quotas, --retry-failed, release selection, terminal failure or cleanup behavior.
+- Do not remove any TorrServer item or modify TorrServer runtime/database state as part of this phase.
+- Do not disable FileStats processing from valid current action=list data or local source-cache hits; the pending lookup exists to suppress duplicate fallback retrieval when those sources are missing.
+- Do not block or permanently exclude manual TorrServer additions that have no pending_adds row.
+- Do not add a local failed terminal marker, periodic expiry, retry loop or independent pending queue in torr2strm.
